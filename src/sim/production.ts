@@ -134,7 +134,14 @@ export function pickNextBuilding(
   if (epoch >= 3 && !settlement.buildings.includes('temple')) {
     return { type: 'temple', label: 'Tempel', wood: 26, stone: 20, workSeconds: 40 };
   }
-  if (!settlement.buildings.includes('farm')) {
+  const farmCount = settlement.buildings.filter((b) => b === 'farm').length;
+  const pastureCount = settlement.buildings.filter((b) => b === 'pasture').length;
+  const apiaryCount = settlement.buildings.filter((b) => b === 'apiary').length;
+  const forestryCount = settlement.buildings.filter((b) => b === 'forestry').length;
+  const hasLivestock = civ.domesticatedSpecies.some((s) => s === 'cattle' || s === 'sheep' || s === 'horses');
+  const hasBees = civ.domesticatedSpecies.includes('bees');
+
+  if (farmCount === 0) {
     return { type: 'farm', label: 'Kornfeld', wood: 22, stone: 0, workSeconds: 26 };
   }
   if (!settlement.buildings.includes('lumber_camp')) {
@@ -149,24 +156,53 @@ export function pickNextBuilding(
   if (!settlement.buildings.includes('workshop') && pop >= 17) {
     return { type: 'workshop', label: 'Werkstatt', wood: 32, stone: 18, workSeconds: 38 };
   }
-  const hasLivestock = civ.domesticatedSpecies.some((s) => s === 'cattle' || s === 'sheep' || s === 'horses');
-  const pastureCount = settlement.buildings.filter((b) => b === 'pasture').length;
-  if (
-    hasLivestock &&
-    ((pastureCount === 0 && civ.mastery.husbandry_craft >= 12) ||
-      (pastureCount === 1 && pop >= 20 && civ.mastery.husbandry_craft >= 35))
-  ) {
+  if (hasLivestock && pastureCount === 0 && civ.mastery.husbandry_craft >= 12) {
     return { type: 'pasture', label: 'Viehzucht-Gehege', wood: 22, stone: 4, workSeconds: 28 };
   }
-  if (
-    !settlement.buildings.includes('apiary') &&
-    civ.domesticatedSpecies.includes('bees') &&
-    civ.mastery.husbandry_craft >= 10
-  ) {
+  if (apiaryCount === 0 && hasBees && civ.mastery.husbandry_craft >= 10) {
     return { type: 'apiary', label: 'Imkerei', wood: 18, stone: 0, workSeconds: 24 };
   }
-  if (!settlement.buildings.includes('forestry') && civ.mastery.wood_craft >= 15) {
+  if (forestryCount === 0 && civ.mastery.wood_craft >= 15) {
     return { type: 'forestry', label: 'Baumschule', wood: 20, stone: 4, workSeconds: 28 };
+  }
+
+  // Dynamic sustainable production caps for growing & large cities
+  const farmCap = Math.min(5, Math.max(1, Math.floor(pop / 24) + 1));
+  const pastureCap = Math.min(5, Math.max(1, Math.floor(pop / 22) + 1));
+  const apiaryCap = Math.min(3, Math.max(1, Math.floor(pop / 35) + 1));
+  const forestryCap = Math.min(4, Math.max(1, Math.floor(pop / 30) + 1));
+
+  const expansionCandidates: {
+    count: number;
+    plan: { type: BuildingType; label: string; wood: number; stone: number; workSeconds: number };
+  }[] = [];
+  if (farmCount < farmCap) {
+    expansionCandidates.push({
+      count: farmCount,
+      plan: { type: 'farm', label: 'Kornfeld', wood: 22, stone: 0, workSeconds: 26 },
+    });
+  }
+  if (hasLivestock && pastureCount < pastureCap && civ.mastery.husbandry_craft >= 30) {
+    expansionCandidates.push({
+      count: pastureCount,
+      plan: { type: 'pasture', label: 'Viehzucht-Gehege', wood: 22, stone: 4, workSeconds: 28 },
+    });
+  }
+  if (forestryCount < forestryCap && civ.mastery.wood_craft >= 15) {
+    expansionCandidates.push({
+      count: forestryCount,
+      plan: { type: 'forestry', label: 'Baumschule', wood: 20, stone: 4, workSeconds: 28 },
+    });
+  }
+  if (hasBees && apiaryCount < apiaryCap && civ.mastery.husbandry_craft >= 10) {
+    expansionCandidates.push({
+      count: apiaryCount,
+      plan: { type: 'apiary', label: 'Imkerei', wood: 18, stone: 0, workSeconds: 24 },
+    });
+  }
+  if (expansionCandidates.length > 0) {
+    expansionCandidates.sort((a, b) => a.count - b.count);
+    return expansionCandidates[0].plan;
   }
   if (epoch >= 4 && settlement.buildings.filter((b) => b === 'factory').length < 2 && getGood(settlement.goods, 'wood') >= 38) {
     return { type: 'factory', label: 'Fabrik', wood: 32, stone: 24, workSeconds: 46 };
@@ -358,21 +394,35 @@ export function stepSettlementProductionYearly(
     }
 
     // 1b. Sustainable animal breeding, beekeeping & forestry nursery (never deplete map tiles!)
+    const epochScale = Math.min(3.8, 1 + Math.max(0, civ.epoch - 1) * 0.35);
+    const toolScale = getGood(st.goods, 'tools') >= 1 || getGood(st.goods, 'steel') >= 1 ? 1.25 : 1.0;
+    const herderCount = locals.filter((c) => c.role === 'herder').length;
+    const farmerCount = locals.filter((c) => c.role === 'farmer').length;
+    const lumberCount = locals.filter((c) => c.role === 'lumberjack').length;
+    const gathererCount = locals.filter((c) => c.role === 'gatherer').length;
+
     const extraShortages: string[] = [];
     const pastureCount = st.buildings.filter((b) => b === 'pasture').length;
     if (pastureCount > 0) {
       const husbandry = civ.mastery.husbandry_craft;
       const eff = getMasteryEfficiency(husbandry) * (husbandry >= 85 ? 1.4 : 1);
+      const workerScale = 1 + Math.min(3.5, herderCount * 0.35);
+      const scaleMult = workerScale * epochScale * toolScale;
+      const waterCost = Math.min(8, Math.max(2, Math.round(2 * Math.sqrt(scaleMult))));
+      const fodderCost = Math.min(4, Math.max(1, Math.round(Math.sqrt(scaleMult))));
       const species = civ.domesticatedSpecies;
       for (let i = 0; i < pastureCount; i++) {
-        const hasWater = getGood(st.goods, 'water') >= 2 && state.activeDroughtYears === 0;
+        const hasWater = getGood(st.goods, 'water') >= waterCost && state.activeDroughtYears === 0;
         if (hasWater) {
-          addGood(st.goods, 'water', -2);
+          addGood(st.goods, 'water', -waterCost);
         } else if (!extraShortages.includes('💧 Viehzucht braucht Wasser!')) {
           extraShortages.push('💧 Viehzucht braucht Wasser!');
         }
-        if (getGood(st.goods, 'food') >= 1) addGood(st.goods, 'food', -1);
-        const mult = eff * (hasWater ? 1 : 0.35) * dMod.breedingYieldMult;
+        const availFood = getGood(st.goods, 'food');
+        if (availFood >= 1) {
+          addGood(st.goods, 'food', -Math.min(Math.floor(availFood), fodderCost));
+        }
+        const mult = eff * (hasWater ? 1 : 0.35) * dMod.breedingYieldMult * scaleMult;
         const out = (good: GoodId, base: number) => addGood(st.goods, good, Math.max(1, Math.round(base * mult)));
         const hasCattle = species.includes('cattle');
         const hasSheep = species.includes('sheep');
@@ -402,37 +452,46 @@ export function stepSettlementProductionYearly(
     }
 
     const apiaryCount = st.buildings.filter((b) => b === 'apiary').length;
-    for (let i = 0; i < apiaryCount; i++) {
-      addGood(st.goods, 'honey', Math.round(rng.int(2, 4) * dMod.breedingYieldMult));
-      addGood(st.goods, 'wax', Math.round(rng.int(2, 3) * dMod.breedingYieldMult));
-      advanceMastery(state, civ, 'husbandry_craft', 0.45, tile, hooks);
+    if (apiaryCount > 0) {
+      const apiaryScale = 1 + Math.min(2.5, (herderCount + gathererCount) * 0.2);
+      const apiaryMult = apiaryScale * (1 + Math.max(0, civ.epoch - 1) * 0.25) * dMod.breedingYieldMult;
+      for (let i = 0; i < apiaryCount; i++) {
+        addGood(st.goods, 'honey', Math.max(1, Math.round(rng.int(2, 4) * apiaryMult)));
+        addGood(st.goods, 'wax', Math.max(1, Math.round(rng.int(2, 3) * apiaryMult)));
+        advanceMastery(state, civ, 'husbandry_craft', 0.45, tile, hooks);
+      }
     }
 
     const forestryCount = st.buildings.filter((b) => b === 'forestry').length;
-    for (let i = 0; i < forestryCount; i++) {
-      if (getGood(st.goods, 'water') < 2) continue;
-      addGood(st.goods, 'water', -2);
-      addGood(st.goods, 'wood', Math.max(2, Math.round(4 * getMasteryEfficiency(civ.mastery.wood_craft))));
-      advanceMastery(state, civ, 'wood_craft', 0.55, tile, hooks);
-      if (rng.chance(0.28)) {
-        const candidates = tile.neighbors
-          .map((id) => state.tiles[id])
-          .filter(
-            (t) =>
-              !t.isWater &&
-              t.resource === 'none' &&
-              t.settlementId === null &&
-              t.landmark === 'none' &&
-              t.fertility > 0.28 &&
-              (t.ownerCivId === null || t.ownerCivId === civ.id),
-          );
-        if (candidates.length > 0) {
-          const t = rng.pick(candidates);
-          t.resource = 'forest';
-          t.resourceAmount = 36;
-          t.biome = 'forest';
-          t.ownerCivId = civ.id;
-          state.dirtyTiles.add(t.id);
+    if (forestryCount > 0) {
+      const forestryScale = 1 + Math.min(3.0, lumberCount * 0.35);
+      const forestryWaterCost = Math.min(6, Math.max(2, Math.round(2 * Math.sqrt(forestryScale))));
+      const forestryMult = getMasteryEfficiency(civ.mastery.wood_craft) * forestryScale * epochScale * toolScale;
+      for (let i = 0; i < forestryCount; i++) {
+        if (getGood(st.goods, 'water') < forestryWaterCost) continue;
+        addGood(st.goods, 'water', -forestryWaterCost);
+        addGood(st.goods, 'wood', Math.max(2, Math.round(4 * forestryMult)));
+        advanceMastery(state, civ, 'wood_craft', 0.55, tile, hooks);
+        if (rng.chance(0.28)) {
+          const candidates = tile.neighbors
+            .map((id) => state.tiles[id])
+            .filter(
+              (t) =>
+                !t.isWater &&
+                t.resource === 'none' &&
+                t.settlementId === null &&
+                t.landmark === 'none' &&
+                t.fertility > 0.28 &&
+                (t.ownerCivId === null || t.ownerCivId === civ.id),
+            );
+          if (candidates.length > 0) {
+            const t = rng.pick(candidates);
+            t.resource = 'forest';
+            t.resourceAmount = 36;
+            t.biome = 'forest';
+            t.ownerCivId = civ.id;
+            state.dirtyTiles.add(t.id);
+          }
         }
       }
     }
@@ -440,13 +499,15 @@ export function stepSettlementProductionYearly(
     // 2. Active Farms with Water Irrigation (water_craft >= 30%) & Animal Dung yield grain/food!
     const farmCount = st.buildings.filter((b) => b === 'farm').length;
     if (farmCount > 0) {
-      const hasIrrigation = civ.mastery.water_craft >= 30 && getGood(st.goods, 'water') >= 2;
+      const farmerScale = 1 + Math.min(3.5, farmerCount * 0.35);
+      const farmWaterCost = Math.min(6, Math.max(2, Math.round(2 * Math.sqrt(farmerScale * epochScale))));
+      const hasIrrigation = civ.mastery.water_craft >= 30 && getGood(st.goods, 'water') >= farmWaterCost;
       const hasDung = getGood(st.goods, 'dung') >= 1;
       const droughtMult = state.activeDroughtYears > 0 ? 0.45 : 1.0;
       const irrMult = hasIrrigation ? 1.55 : 0.85;
       const dungMult = hasDung ? 1.28 : 1.0;
       if (hasIrrigation) {
-        addGood(st.goods, 'water', -2);
+        addGood(st.goods, 'water', -farmWaterCost);
         advanceMastery(state, civ, 'water_craft', 0.4, tile, hooks);
       }
       if (hasDung) {
@@ -457,7 +518,17 @@ export function stepSettlementProductionYearly(
       const harvest = Math.max(
         1,
         Math.round(
-          farmCount * 5 * (0.55 + tile.fertility * 0.65) * irrMult * dungMult * foodEff * droughtMult * pollinationMult,
+          farmCount *
+            5 *
+            (0.55 + tile.fertility * 0.65) *
+            irrMult *
+            dungMult *
+            foodEff *
+            droughtMult *
+            pollinationMult *
+            farmerScale *
+            epochScale *
+            toolScale,
         ),
       );
       addGood(st.goods, 'food', harvest);
