@@ -1,7 +1,9 @@
 import { Compass, Rocket } from 'lucide-react';
+import { OBSERVATORY_SCAN_ORDER } from '../sim/celestial';
 import { COLONY_BUILDING_META, COLONY_TIER_META } from '../sim/colonies';
 import { GOOD_BY_ID } from '../sim/data/economyCatalog';
-import { MISSION_KIND_META, getMissionProgress, getYearFraction } from '../sim/missions';
+import { DRIVE_META, MISSION_KIND_META, getMissionProgress, getYearFraction } from '../sim/missions';
+import { XENO_FRAGMENT_META } from '../sim/xeno';
 import { GoodId, GoodsStock, OffworldColony, ShipMission, WorldState } from '../sim/types';
 import { ObservatoryDrawer } from './ObservatoryDrawer';
 
@@ -65,6 +67,10 @@ function MissionRow({ world, mission }: { world: WorldState; mission: ShipMissio
             <span>·</span>
             <span>{meta.label}</span>
             <span>·</span>
+            <span className={mission.drive === 'fusion' ? 'font-medium text-[#67d4f1]' : 'text-[#f5b942]'}>
+              {DRIVE_META[mission.drive ?? 'chemical'].icon} {DRIVE_META[mission.drive ?? 'chemical'].label}
+            </span>
+            <span>·</span>
             <span className="text-[#eef4fa]">
               {bodyName(world, mission.fromBodyId)} → {bodyName(world, mission.toBodyId)}
             </span>
@@ -87,7 +93,7 @@ function MissionRow({ world, mission }: { world: WorldState; mission: ShipMissio
           </div>
           <div className="font-display flex justify-between text-xs tabular-nums text-[#93a4b8]">
             <span className="font-semibold text-[#67d4f1]">
-              🚀 {Math.round(progress * 100)} %
+              {DRIVE_META[mission.drive ?? 'chemical'].icon} {Math.round(progress * 100)} %
             </span>
             <span>Ankunft in ~{(etaYears * 12).toFixed(1)} Monaten</span>
           </div>
@@ -117,7 +123,10 @@ export function MissionDrawer({ world, onClose, onFlyToColony }: MissionDrawerPr
   const active = world.missions.filter((m) => m.status === 'en_route');
   const recent = world.missions.filter((m) => m.status !== 'en_route').slice(-10).reverse();
   const failures = world.missions.filter((m) => m.status === 'failed').length;
-  const ares = world.celestialBodies.find((b) => b.id === 'ares_exo');
+  const scanTargets = OBSERVATORY_SCAN_ORDER.map((id) => world.celestialBodies.find((b) => b.id === id)).filter(
+    (b) => b !== undefined,
+  );
+  const nextScan = scanTargets.find((b) => !b.discovered);
 
   const headerExtra = (
     <span
@@ -133,7 +142,7 @@ export function MissionDrawer({ world, onClose, onFlyToColony }: MissionDrawerPr
 
   return (
     <ObservatoryDrawer
-      title="Raumfahrt & Mond-Kolonien"
+      title="Raumfahrt & Kolonien"
       subtitle={`${active.length} im Flug · ${world.colonies.length} Kolonien · ${failures} Fehlstarts`}
       icon={<Rocket className="h-5 w-5 text-[#67d4f1]" />}
       headerExtra={headerExtra}
@@ -224,22 +233,94 @@ export function MissionDrawer({ world, onClose, onFlyToColony }: MissionDrawerPr
             </ul>
           )}
 
-          {ares && (
-            <div className="obs-card flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-xs">
-              <span className="text-[#93a4b8]">
-                🔭 Observatoriums-Scan nach {ares.icon}{' '}
-                <span className="font-medium text-[#eef4fa]">{ares.name}</span>
-              </span>
-              <span
-                className={`font-display font-semibold tabular-nums ${
-                  ares.discovered ? 'text-[#34d399]' : 'text-[#67d4f1]'
-                }`}
-              >
-                {ares.discovered ? 'Entdeckt' : `${Math.round(ares.scanProgress)} %`}
-              </span>
+          {scanTargets.length > 0 && (
+            <div className="obs-card space-y-1.5 rounded-xl px-3.5 py-2.5 text-xs">
+              <div className="font-semibold text-[#93a4b8]">🔭 Exoplaneten & Observatoriums-Scan</div>
+              {scanTargets.map((b) => (
+                <div key={b.id} className="flex items-center justify-between gap-3">
+                  <span className={b.discovered || b === nextScan ? 'text-[#eef4fa]' : 'text-[#93a4b8]'}>
+                    {b.discovered || b === nextScan ? b.icon : '❔'}{' '}
+                    <span className="font-medium">{b.discovered || b === nextScan ? b.name : 'Unbekannte Welt'}</span>
+                    {b.discovered && (
+                      <span className="text-[#93a4b8]">
+                        {' '}
+                        · {world.colonies.filter((c) => c.bodyId === b.id).length} Kolonien
+                      </span>
+                    )}
+                  </span>
+                  <span
+                    className={`font-display font-semibold tabular-nums ${
+                      b.discovered ? 'text-[#34d399]' : b === nextScan ? 'text-[#67d4f1]' : 'text-[#93a4b8]'
+                    }`}
+                  >
+                    {b.discovered ? 'Entdeckt' : b === nextScan ? `${Math.round(b.scanProgress)} %` : 'Wartet'}
+                  </span>
+                </div>
+              ))}
             </div>
           )}
         </section>
+
+        {/* Xeno-Ruins */}
+        {world.xenoSites.some((x) => world.celestialBodies.find((b) => b.id === x.bodyId)?.discovered) && (
+          <section className="space-y-3 border-t border-[#2a384a] pt-5">
+            <h3 className="font-display text-sm font-semibold text-[#eef4fa]">🏛️ Xeno-Ruinen</h3>
+            <ul className="grid gap-3 sm:grid-cols-2">
+              {world.xenoSites
+                .filter((x) => world.celestialBodies.find((b) => b.id === x.bodyId)?.discovered)
+                .map((site) => {
+                  const frag = XENO_FRAGMENT_META[site.techFragment];
+                  const finder = world.civilizations.find((c) => c.id === site.excavatedByCivId);
+                  const done = site.excavatedByCivId !== null;
+                  return (
+                    <li key={site.id} className="obs-card space-y-2 rounded-xl p-3.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-display truncate text-sm font-semibold text-[#eef4fa]">{site.name}</div>
+                          <div className="mt-0.5 text-xs text-[#93a4b8]">
+                            {bodyName(world, site.bodyId)} · Gefahr{' '}
+                            <span className={site.hazardLevel >= 0.65 ? 'text-[#f87171]' : 'text-[#f5b942]'}>
+                              {Math.round(site.hazardLevel * 100)} %
+                            </span>
+                          </div>
+                        </div>
+                        <span
+                          className={`font-display shrink-0 rounded-md border px-2 py-0.5 text-xs font-semibold ${
+                            done
+                              ? 'border-[#34d399]/50 bg-[#34d399]/15 text-[#34d399]'
+                              : 'border-[#2a384a] bg-[#121821] text-[#93a4b8]'
+                          }`}
+                          title={frag.desc}
+                        >
+                          {done ? `${frag.icon} ${frag.label}` : '❔ Fragment'}
+                        </span>
+                      </div>
+                      <p className="text-xs italic leading-relaxed text-[#93a4b8]">{site.lore}</p>
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-[#1a2330]">
+                        <div
+                          className="h-full rounded-full bg-gradient-to-r from-[#34d399] to-[#67d4f1] transition-all"
+                          style={{ width: `${Math.round(site.excavationProgress)}%` }}
+                        />
+                      </div>
+                      <div className="font-display flex justify-between text-xs tabular-nums text-[#93a4b8]">
+                        <span className="font-semibold text-[#34d399]">⛏️ {Math.round(site.excavationProgress)} %</span>
+                        <span>
+                          {done ? (
+                            <span style={{ color: finder?.color ?? '#eef4fa' }}>
+                              Geborgen von {finder?.name ?? '—'}
+                              {site.recoveredByCivIds.length > 1 && ` +${site.recoveredByCivIds.length - 1}`}
+                            </span>
+                          ) : (
+                            `${world.colonies.filter((c) => c.bodyId === site.bodyId).length} Kolonien graben`
+                          )}
+                        </span>
+                      </div>
+                    </li>
+                  );
+                })}
+            </ul>
+          </section>
+        )}
 
         {/* Active Missions */}
         <section className="space-y-3 border-t border-[#2a384a] pt-5">

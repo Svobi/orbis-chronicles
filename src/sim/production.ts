@@ -253,9 +253,35 @@ export function evaluateEpochBlockers(state: WorldState, civ: Civilization): str
     if (!ares?.discovered) {
       blockers.push('Ares-IV per Mond-Observatorium entdecken');
     }
+  } else if (civ.epoch === 7) {
+    // Phase 6B gate: Exoplaneten-Kolonie, Fusionsantrieb, Xeno-Fragment & Fusionszellen
+    const colonies = state.colonies.filter((c) => c.civId === civ.id);
+    const exoColony = colonies.some((c) => {
+      const body = state.celestialBodies.find((b) => b.id === c.bodyId);
+      return body !== undefined && body.kind !== 'home_planet' && body.kind !== 'moon';
+    });
+    const fragments = state.xenoSites.filter((x) => x.recoveredByCivIds.includes(civ.id)).length;
+    const fusionCells =
+      settlements.reduce((sum, st) => sum + getGood(st.goods, 'fusion_cell'), 0) +
+      colonies.reduce((sum, c) => sum + getGood(c.goods, 'fusion_cell'), 0);
+    if (!exoColony) {
+      blockers.push('Exoplaneten-Kolonie gründen (Ares-IV, Pyros oder Kryos-II)');
+    }
+    if (civ.mastery.astro_craft < 55) {
+      blockers.push('Raumfahrt & Antrieb ≥ 55 % (Fusionsantrieb)');
+    }
+    if (civ.mastery.xeno_craft < 25) {
+      blockers.push('Xeno-Technologie ≥ 25 %');
+    }
+    if (fragments < 1) {
+      blockers.push('Ein Alien-Tech-Fragment aus einer Xeno-Ruine bergen');
+    }
+    if (fusionCells < 2) {
+      blockers.push(`Fusionszellen herstellen (${Math.floor(fusionCells)}/2)`);
+    }
   } else {
-    // Phase 6A gate: Epoch 7+ milestones (Fusionsantrieb, Exoplaneten-Kolonien) arrive in Phase 6B
-    blockers.push('🔒 Interplanetare Meilensteine (Fusionsantrieb & Exoplaneten-Kolonie) folgen bald');
+    // Epoch 8+ milestones (Sprungantrieb & Interstellar) arrive in a later phase
+    blockers.push('🔒 Interstellare Meilensteine (Sprungantrieb) folgen bald');
   }
   return blockers;
 }

@@ -43,12 +43,12 @@ function moonTiles(engine: WorldEngine) {
 }
 
 describe('Phase 6A: Epoch cap, catalog & masteries', () => {
-  it('raises the epoch cap to 10 with 10 epoch names, 14 masteries and epoch card styles up to Epoch 10', () => {
+  it('raises the epoch cap to 10 with 10 epoch names, 16 masteries and epoch card styles up to Epoch 10', () => {
     expect(MAX_EPOCH).toBe(10);
     expect(EPOCH_NAMES).toHaveLength(10);
     expect(EPOCH_NAMES[6]).toBe('Interplanetar');
     expect(EPOCH_NAMES[9]).toBe('Transzendenz');
-    expect(MASTERY_DOMAINS).toHaveLength(14);
+    expect(MASTERY_DOMAINS).toHaveLength(16);
     expect(MASTERY_DOMAINS.map((d) => d.id)).toEqual(expect.arrayContaining(['astro_craft', 'colony_craft']));
     for (let e = 1; e <= MAX_EPOCH; e++) expect(EPOCH_CARD_STYLE[e]).toBeDefined();
     expect(EPOCH_CARD_STYLE[10].badge).toBe('Ep. 6+');
@@ -265,7 +265,7 @@ describe('Phase 6A: Save/Load migration', () => {
     expect(engine.state.colonies.length).toBe(1);
 
     const json = serializeSaveFile(engine.state, createInitialDeck(new SeededRng(1)));
-    expect(JSON.parse(json).version).toBe(2);
+    expect(JSON.parse(json).version).toBe(3);
     const restored = deserializeSaveFile(json).world;
     expect(restored.colonies).toEqual(engine.state.colonies);
     expect(restored.missions).toEqual(engine.state.missions);

@@ -4,15 +4,19 @@ import { generateInitialCelestialBodies } from './celestial';
 import { createInitialMastery } from './data/economyCatalog';
 import { MAX_ACTIVE_DECREES, MAX_OFFERED_DECREES, fillDecreeOffers } from './decrees';
 import { SeededRng } from './rng';
-import { CelestialBody, Civilization, WorldState } from './types';
+import { CelestialBody, Civilization, ShipMission, WorldState } from './types';
+import { seedXenoSites } from './xeno';
 
 export const SAVE_STORAGE_KEY = 'orbis_world_save_v1';
 
-/** Current save format: v2 = Phase 6A (colonies, missions, space masteries, scan progress). v1 still loads. */
-export const SAVE_VERSION = 2;
+/**
+ * Current save format: v3 = Phase 6B (Xeno-Ruins, fusion drive, exoplanets Pyros & Kryos-II, 16 masteries).
+ * v2 = Phase 6A (colonies, missions, space masteries, scan progress). v1 & v2 still load.
+ */
+export const SAVE_VERSION = 3;
 
 export interface OrbisSaveFile {
-  version: 1 | 2;
+  version: 1 | 2 | 3;
   savedAtIso: string;
   world: Omit<WorldState, 'dirtyTiles'>;
   deck: CardDeckState;
@@ -31,7 +35,7 @@ export function serializeSaveFile(world: WorldState, deck: CardDeckState): strin
 
 export function deserializeSaveFile(rawJson: string): { world: WorldState; deck: CardDeckState } {
   const parsed = JSON.parse(rawJson) as Partial<OrbisSaveFile>;
-  if (!parsed || (parsed.version !== 1 && parsed.version !== 2) || !parsed.world || !parsed.deck) {
+  if (!parsed || (parsed.version !== 1 && parsed.version !== 2 && parsed.version !== 3) || !parsed.world || !parsed.deck) {
     throw new Error('Ungültige Orbis-Speicherdatei.');
   }
   if (!Array.isArray(parsed.world.tiles) || parsed.world.tiles.length === 0) {
@@ -64,6 +68,8 @@ export function deserializeSaveFile(rawJson: string): { world: WorldState; deck:
       }
     : null;
 
+  const celestialBodies = migrateBodies(parsed.world.celestialBodies ?? defaultBodies, defaultBodies);
+
   const world: WorldState = {
     ...(parsed.world as Omit<WorldState, 'dirtyTiles'>),
     dirtyTiles: new Set<number>(),
@@ -82,11 +88,18 @@ export function deserializeSaveFile(rawJson: string): { world: WorldState; deck:
     activePlagueYears: parsed.world.activePlagueYears ?? 0,
     creationCooldowns: parsed.world.creationCooldowns ?? {},
     // Phase 6: multi-body planet switcher (pre-Phase-6 saves start on the home planet)
-    activeBodyId: parsed.world.activeBodyId ?? 'home',
-    celestialBodies: (parsed.world.celestialBodies ?? defaultBodies).map((b) => migrateBody(b, defaultBodies)),
+    activeBodyId: renameLegacyBodyId(parsed.world.activeBodyId ?? 'home'),
+    celestialBodies,
     // Phase 6A: space layer (v1 saves start without colonies & missions)
-    colonies: parsed.world.colonies ?? [],
-    missions: parsed.world.missions ?? [],
+    colonies: (parsed.world.colonies ?? []).map((c) => ({ ...c, bodyId: renameLegacyBodyId(c.bodyId) })),
+    missions: (parsed.world.missions ?? []).map(migrateMission),
+    // Phase 6B: Xeno-Ruins (older saves get the deterministic ruins of their seed)
+    xenoSites: (parsed.world.xenoSites ?? seedXenoSites(parsed.world.seed, celestialBodies)).map((x) => ({
+      ...x,
+      // Per-civ excavation: early 6B saves only tracked the first excavator
+      progressByCivId: x.progressByCivId ?? (x.excavatedByCivId !== null ? { [x.excavatedByCivId]: 100 } : {}),
+      recoveredByCivIds: x.recoveredByCivIds ?? (x.excavatedByCivId !== null ? [x.excavatedByCivId] : []),
+    })),
     civilizations: (parsed.world.civilizations ?? []).map(migrateCiv),
     // Multi-hex cities: older saves have no expanded district hexes
     settlements: (parsed.world.settlements ?? []).map((s) => ({ ...s, districtTileIds: s.districtTileIds ?? [] })),
@@ -100,6 +113,38 @@ export function deserializeSaveFile(rawJson: string): { world: WorldState; deck:
   return { world, deck: normalizeDeck(parsed.deck) };
 }
 
+/** Phase 6B renamed the ice world `kryos_exo` → `kryos_ii`. */
+function renameLegacyBodyId(id: string): string {
+  return id === 'kryos_exo' ? 'kryos_ii' : id;
+}
+
+/**
+ * Renames legacy bodies, adds Phase 6A fields and appends Phase 6B worlds (Pyros, Kryos-II) missing from
+ * older saves — keeping the default system order.
+ */
+function migrateBodies(saved: CelestialBody[], defaults: CelestialBody[]): CelestialBody[] {
+  const renamed = saved.map((b) => {
+    if (b.id !== 'kryos_exo') return b;
+    const def = defaults.find((d) => d.id === 'kryos_ii');
+    return def ? { ...def, discovered: b.discovered, scanProgress: b.scanProgress, tiles: b.tiles } : b;
+  });
+  const byId = new Map(renamed.map((b) => [b.id, b]));
+  const ordered = defaults.map((d) => byId.get(d.id) ?? d);
+  const extras = renamed.filter((b) => !defaults.some((d) => d.id === b.id));
+  return [...ordered, ...extras].map((b) => migrateBody(b, defaults));
+}
+
+/** Phase 6B: `propulsion` → `drive` (legacy missions fly chemically). */
+function migrateMission(m: ShipMission & { propulsion?: ShipMission['drive'] }): ShipMission {
+  const { propulsion, ...rest } = m;
+  return {
+    ...rest,
+    fromBodyId: renameLegacyBodyId(m.fromBodyId),
+    toBodyId: renameLegacyBodyId(m.toBodyId),
+    drive: m.drive ?? propulsion ?? 'chemical',
+  };
+}
+
 /** Adds Phase 6A body fields (scan progress & orbit) missing from older saves. */
 function migrateBody(body: CelestialBody, defaults: CelestialBody[]): CelestialBody {
   const fallback = defaults.find((d) => d.id === body.id);
@@ -110,14 +155,20 @@ function migrateBody(body: CelestialBody, defaults: CelestialBody[]): CelestialB
   };
 }
 
-/** Adds the 2 new Phase 6A mastery domains (default 0 %) to civilizations from older saves. */
+/**
+ * Adds the Phase 6A/6B mastery domains (default 0 %) to civilizations from older saves; civs that
+ * already decoded Phase-4 alien wreckage start Xeno-Technologie at 10 %.
+ */
 function migrateCiv(civ: Civilization): Civilization {
+  const hadXeno = civ.mastery?.xeno_craft !== undefined;
+  const xenoNudge = !hadXeno && (civ.alienTechs ?? []).length > 0 ? { xeno_craft: 10 } : {};
   return {
     ...civ,
+    alienTechs: civ.alienTechs ?? [],
     derivedTechs: (civ.derivedTechs ?? []).map(normalizeArtifactId),
     cardDiscoveryProgress: civ.cardDiscoveryProgress ?? 0,
     heldCardYears: civ.heldCardYears ?? 0,
-    mastery: { ...createInitialMastery(), ...civ.mastery },
+    mastery: { ...createInitialMastery(), ...civ.mastery, ...xenoNudge },
     domesticatedSpecies: civ.domesticatedSpecies ?? [],
   };
 }

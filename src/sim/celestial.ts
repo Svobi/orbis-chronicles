@@ -1,6 +1,6 @@
 import { GeodesicCell, buildGeodesicSphere } from './geodesic';
 import { Noise3D } from './noise3d';
-import { SeededRng } from './rng';
+import { SeededRng, hashStringToSeed } from './rng';
 import { Biome, CelestialBody, CelestialBodyKind, ResourceType, Tile } from './types';
 import { Vec3, angleBetween3, norm3 } from './vec3';
 
@@ -131,33 +131,81 @@ export function generateMoonTiles(seed: number, subdivisions = 3): Tile[] {
   return tiles;
 }
 
+interface ExoDeposit {
+  resource: ResourceType;
+  chance: number;
+  min: number;
+  max: number;
+  /** Optional latitude band |y| >= minLat (e.g. polar water ice) */
+  minLat?: number;
+}
+
 interface ExoProfile {
   tempBase: number;
   tempLatSwing: number;
-  classify: (elevation: number, n: number) => Biome;
-  deposits: { resource: ResourceType; chance: number; min: number; max: number }[];
+  classify: (elevation: number, n: number, lat: number) => Biome;
+  deposits: ExoDeposit[];
+  /** Deposits guaranteed to exist at least once */
+  guaranteed: { resource: ResourceType; min: number; max: number; minLat?: number }[];
+  /** Number of Xeno-Ruins (xeno_relic deposit + ancient_ruin landmark) placed on this world */
+  xenoRuins: [number, number];
 }
 
-const EXO_PROFILES: Record<'desert_exo' | 'ice_exo' | 'alien_exo', ExoProfile> = {
+type ExoKind = Exclude<CelestialBodyKind, 'home_planet' | 'moon'>;
+
+/** Zero-animal exoplanet profiles; every deposit stays within its Resource Ecology max capacity. */
+const EXO_PROFILES: Record<ExoKind, ExoProfile> = {
+  // Ares-IV: rust desert with titanium/iron ridges and polar water ice
   desert_exo: {
-    tempBase: 48,
-    tempLatSwing: 40,
-    classify: (e) => (e > 0.62 ? 'mountain' : e > 0.4 ? 'volcanic' : 'desert'),
+    tempBase: 22,
+    tempLatSwing: 70,
+    classify: (e, _n, lat) => (lat > 0.82 ? 'kryos_ice' : e > 0.62 ? 'mountain' : 'ares_rust'),
     deposits: [
+      { resource: 'water_ice', chance: 0.3, min: 380, max: 600, minLat: 0.78 },
+      { resource: 'lunar_titanium', chance: 0.04, min: 400, max: 700 },
       { resource: 'iron', chance: 0.05, min: 450, max: 700 },
-      { resource: 'quartz', chance: 0.05, min: 400, max: 650 },
-      { resource: 'starmetal', chance: 0.012, min: 300, max: 450 },
+      { resource: 'quartz', chance: 0.02, min: 350, max: 600 },
     ],
+    guaranteed: [
+      { resource: 'water_ice', min: 380, max: 600, minLat: 0.7 },
+      { resource: 'lunar_titanium', min: 400, max: 700 },
+      { resource: 'iron', min: 450, max: 700 },
+    ],
+    xenoRuins: [1, 2],
   },
-  ice_exo: {
-    tempBase: -30,
-    tempLatSwing: 45,
-    classify: (e) => (e > 0.62 ? 'mountain' : e > 0.3 ? 'snow' : 'tundra'),
+  // Pyros: volcanic crystal world (dark crystal, starmetal, gold)
+  volcanic_exo: {
+    tempBase: 78,
+    tempLatSwing: 30,
+    classify: (e) => (e > 0.55 ? 'volcanic' : 'pyros_basalt'),
     deposits: [
-      { resource: 'helium3', chance: 0.05, min: 500, max: 750 },
-      { resource: 'crystal', chance: 0.04, min: 400, max: 650 },
+      { resource: 'dark_crystal', chance: 0.05, min: 300, max: 500 },
+      { resource: 'starmetal', chance: 0.02, min: 300, max: 450 },
+      { resource: 'gold', chance: 0.03, min: 300, max: 500 },
+    ],
+    guaranteed: [
+      { resource: 'dark_crystal', min: 300, max: 500 },
+      { resource: 'starmetal', min: 300, max: 450 },
+      { resource: 'gold', min: 300, max: 500 },
+    ],
+    xenoRuins: [1, 1],
+  },
+  // Kryos-II: ice world rich in water ice, helium-3 and quartz
+  ice_exo: {
+    tempBase: -45,
+    tempLatSwing: 35,
+    classify: (e) => (e > 0.62 ? 'snow' : 'kryos_ice'),
+    deposits: [
+      { resource: 'water_ice', chance: 0.09, min: 400, max: 600 },
+      { resource: 'helium3', chance: 0.04, min: 500, max: 750 },
       { resource: 'quartz', chance: 0.03, min: 350, max: 600 },
     ],
+    guaranteed: [
+      { resource: 'water_ice', min: 400, max: 600 },
+      { resource: 'helium3', min: 500, max: 750 },
+      { resource: 'quartz', min: 350, max: 600 },
+    ],
+    xenoRuins: [1, 1],
   },
   alien_exo: {
     tempBase: 26,
@@ -168,10 +216,37 @@ const EXO_PROFILES: Record<'desert_exo' | 'ice_exo' | 'alien_exo', ExoProfile> =
       { resource: 'starmetal', chance: 0.025, min: 350, max: 450 },
       { resource: 'lunar_titanium', chance: 0.03, min: 400, max: 700 },
     ],
+    guaranteed: [],
+    xenoRuins: [0, 0],
   },
 };
 
-/** Generates real, visitable geodesic tiles for a newly discovered world of the given kind. */
+/** Picks `count` well-spread deposit-free tiles (greedy farthest-point sampling). */
+function pickSpreadTiles(tiles: Tile[], count: number, rng: SeededRng): Tile[] {
+  const free = tiles.filter((t) => t.resource === 'none' && Math.abs(t.center.y) < 0.75);
+  const picked: Tile[] = [];
+  if (free.length === 0 || count <= 0) return picked;
+  picked.push(free[rng.int(0, free.length - 1)]);
+  while (picked.length < count) {
+    let best: Tile | null = null;
+    let bestDist = -1;
+    for (const t of free) {
+      const d = Math.min(...picked.map((p) => angleBetween3(p.center, t.center)));
+      if (d > bestDist) {
+        bestDist = d;
+        best = t;
+      }
+    }
+    if (!best || bestDist <= 0) break;
+    picked.push(best);
+  }
+  return picked;
+}
+
+/**
+ * Generates real, visitable zero-animal geodesic tiles for a newly discovered world of the given kind,
+ * including its guaranteed deposits and 0–2 Xeno-Ruins (`xeno_relic` deposit + `ancient_ruin` landmark).
+ */
 export function generateExoplanetTiles(seed: number, kind: CelestialBodyKind, subdivisions = 3): Tile[] {
   if (kind === 'moon' || kind === 'home_planet') return generateMoonTiles(seed, subdivisions);
   const profile = EXO_PROFILES[kind];
@@ -180,17 +255,19 @@ export function generateExoplanetTiles(seed: number, kind: CelestialBodyKind, su
   const detail = new Noise3D(seed ^ 0x2f6b1e);
   const rng = new SeededRng(seed ^ 0x65786f21);
 
-  return cells.map((cell) => {
+  const tiles = cells.map((cell) => {
     const { x, y, z } = cell.center;
+    const lat = Math.abs(y);
     const n = noise.fbm(x * 1.7, y * 1.7, z * 1.7, 4, 2.05, 0.52);
     const ridge = Math.pow(Math.max(0, 1 - Math.abs(detail.fbm(x * 3, y * 3, z * 3, 3)) - 0.4), 2) * 0.7;
     const elevation = Math.max(0, Math.min(0.9, 0.25 + n * 0.45 + ridge));
-    const biome = profile.classify(elevation, n);
-    const temperature = Math.round(profile.tempBase - Math.abs(y) * profile.tempLatSwing + n * 6);
+    const biome = profile.classify(elevation, n, lat);
+    const temperature = Math.round(profile.tempBase - lat * profile.tempLatSwing + n * 6);
 
     let resource: ResourceType = 'none';
     let resourceAmount = 0;
     for (const d of profile.deposits) {
+      if (d.minLat !== undefined && lat < d.minLat) continue;
       if (rng.chance(d.chance)) {
         resource = d.resource;
         resourceAmount = rng.int(d.min, d.max);
@@ -199,12 +276,37 @@ export function generateExoplanetTiles(seed: number, kind: CelestialBodyKind, su
     }
     return makeTile(cell, { elevation, temperature, biome, resource, resourceAmount });
   });
+
+  for (const g of profile.guaranteed) {
+    const candidates = tiles
+      .filter((t) => t.resource === 'none' && (g.minLat === undefined || Math.abs(t.center.y) >= g.minLat))
+      .map((t) => t.id);
+    ensureDeposit(tiles, candidates, g.resource, g.min, g.max, rng);
+  }
+
+  const [minRuins, maxRuins] = profile.xenoRuins;
+  const ruinCount = maxRuins > 0 ? rng.int(minRuins, maxRuins) : 0;
+  for (const t of pickSpreadTiles(tiles, ruinCount, rng)) {
+    t.resource = 'xeno_relic';
+    t.resourceAmount = rng.int(250, 350);
+    t.landmark = 'ancient_ruin';
+  }
+  return tiles;
 }
 
-/** Order in which Lunar Observatories scan for undiscovered worlds (Phase 6A reaches Ares-IV). */
-export const OBSERVATORY_SCAN_ORDER: CelestialBody['id'][] = ['ares_exo'];
+/** Deterministic tiles of an off-world body (same seed derivation as discovery, so XenoSites line up). */
+export function materializeTiles(body: CelestialBody, worldSeed: number): Tile[] {
+  if (body.id === 'home') return [];
+  return generateExoplanetTiles(worldSeed ^ hashStringToSeed(body.id), body.kind, body.subdivisions);
+}
 
-/** Startplanet + its 6-Eck-Mond (both discovered) and three locked exoplanets awaiting discovery. */
+/** Order in which Lunar & exoplanet observatories scan for undiscovered worlds. */
+export const OBSERVATORY_SCAN_ORDER: CelestialBody['id'][] = ['ares_exo', 'pyros', 'kryos_ii'];
+
+/** Exoplanets of the home system reachable by interplanetary colony ships (Phase 6B). */
+export const INTERPLANETARY_BODY_IDS: CelestialBody['id'][] = ['ares_exo', 'pyros', 'kryos_ii'];
+
+/** Startplanet + its 6-Eck-Mond (both discovered) and four locked exoplanets awaiting discovery. */
 export function generateInitialCelestialBodies(seed: number, homePlanetName: string): CelestialBody[] {
   const rng = new SeededRng(seed ^ 0x63656c65);
   const moonName = rng.pick(MOON_NAMES);
@@ -260,19 +362,29 @@ export function generateInitialCelestialBodies(seed: number, homePlanetName: str
       name: 'Ares-IV',
       kind: 'desert_exo',
       icon: '🪐',
-      description: 'Ein rostroter Wüstenplanet mit Eisen- und Quarzfeldern.',
+      description: 'Ein rostroter Wüstenplanet mit Titan, Eisen und Wassereis an den Polen.',
       discoveryEpochHint: 'Entdeckbar ab Epoche 6 (Mond-Observatorium)',
       orbit: { parentId: null, radiusAU: 1.52, periodYears: 1.88, phase: rng.range(0, Math.PI * 2) },
     },
     {
       ...locked,
-      id: 'kryos_exo',
+      id: 'pyros',
+      name: 'Pyros',
+      kind: 'volcanic_exo',
+      icon: '🔥',
+      description: 'Eine glühende Vulkanwelt mit Dunklen Kristallen, Sternen-Erz und Gold.',
+      discoveryEpochHint: 'Entdeckbar ab Epoche 7 (Observatorium nach Ares-IV)',
+      orbit: { parentId: null, radiusAU: 0.72, periodYears: 0.61, phase: rng.range(0, Math.PI * 2) },
+    },
+    {
+      ...locked,
+      id: 'kryos_ii',
       name: 'Kryos-II',
       kind: 'ice_exo',
       icon: '❄️',
-      description: 'Eine gefrorene Eiswelt voller Helium-3 und Äther-Kristalle.',
-      discoveryEpochHint: 'Entdeckbar ab Epoche 7 (Interplanetare Sonde)',
-      orbit: { parentId: null, radiusAU: 5.2, periodYears: 11.9, phase: rng.range(0, Math.PI * 2) },
+      description: 'Eine gefrorene Eiswelt voller Wassereis, Helium-3 und Quarz.',
+      discoveryEpochHint: 'Entdeckbar ab Epoche 7 (Observatorium nach Pyros)',
+      orbit: { parentId: null, radiusAU: 2.8, periodYears: 4.7, phase: rng.range(0, Math.PI * 2) },
     },
     {
       ...locked,

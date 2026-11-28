@@ -55,6 +55,9 @@ export interface TopHudProps {
   celestialBodies: CelestialBody[];
   activeBodyId: CelestialBodyId;
   onSelectBody: (bodyId: CelestialBodyId) => void;
+  /** Phase 6B: 3D system map toggle ('system' highlights the button; ESC returns to 'surface') */
+  viewMode?: 'surface' | 'system';
+  onToggleSystemMap?: () => void;
   /** Citizens with health < 25 from starvation, dehydration or freezing */
   criticalSurvivalCount?: number;
   /** Jumps the camera to a critically deprived citizen/settlement */
@@ -233,6 +236,8 @@ export function TopHud({
   celestialBodies,
   activeBodyId,
   onSelectBody,
+  viewMode = 'surface',
+  onToggleSystemMap,
   criticalSurvivalCount = 0,
   onFocusCriticalCitizen,
 }: TopHudProps) {
@@ -365,6 +370,26 @@ export function TopHud({
             activeBodyId={activeBodyId}
             onSelectBody={onSelectBody}
           />
+          {onToggleSystemMap && (
+            <button
+              type="button"
+              onClick={onToggleSystemMap}
+              aria-pressed={viewMode === 'system'}
+              className={`flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition cursor-pointer ${
+                viewMode === 'system'
+                  ? 'border-[#67d4f1]/60 bg-[#67d4f1]/15 text-[#67d4f1] hover:bg-[#67d4f1]/25'
+                  : 'border-[#2a384a] bg-[#1a2330]/80 text-[#eef4fa] hover:border-[#67d4f1]/60'
+              }`}
+              title={
+                viewMode === 'system'
+                  ? 'Zurück zur Planetenansicht (ESC)'
+                  : 'Systemkarte: Sonne, Umlaufbahnen & Raumschiffe in 3D — Welt anklicken zum Besuchen'
+              }
+            >
+              <span className="leading-none">🪐</span>
+              <span className="hidden 2xl:inline">Systemkarte</span>
+            </button>
+          )}
         </div>
 
         <div className="h-4 w-px shrink-0 bg-[#2a384a]" />

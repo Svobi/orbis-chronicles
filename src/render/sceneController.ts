@@ -6,17 +6,22 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { WorldEngine } from '../sim/engine';
-import { OverlayMode, SelectionTarget, WorldActionId } from '../sim/types';
+import { CelestialBodyId, OverlayMode, SelectionTarget, WorldActionId } from '../sim/types';
 import { Vec3, angleBetween3, norm3 } from '../sim/vec3';
 import { PLANET_RADIUS } from '../sim/worldGen';
 import { DioramaRenderer } from './dioramaRenderer';
 import { OrbitalCamera } from './orbitalCamera';
 import { PlanetMeshController } from './planetMesh';
+import { SystemMapController } from './systemMap';
+
+export type SceneViewMode = 'surface' | 'system';
 
 export interface SceneControllerCallbacks {
   onSelect: (target: SelectionTarget) => void;
   onTileAction: (tileId: number) => void;
   onCameraAltitudeChange?: (orbitalFactor: number) => void;
+  /** Phase 6B: a discovered body was clicked on the 3D system map */
+  onSelectBodyFromSystemMap?: (bodyId: CelestialBodyId) => void;
 }
 
 const PICK_SPHERE_RADIUS = PLANET_RADIUS + 0.1;
@@ -68,6 +73,9 @@ export class SceneController {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly envTexture: THREE.Texture;
   private readonly composer: EffectComposer;
+  private readonly renderPass: RenderPass;
+  private readonly systemMap: SystemMapController;
+  private viewMode: SceneViewMode = 'surface';
   private readonly composerTarget: THREE.WebGLRenderTarget;
   private readonly bloomPass: UnrealBloomPass;
   private bloomEnabled = true;
@@ -180,7 +188,8 @@ export class SceneController {
     this.composer = new EffectComposer(this.renderer, this.composerTarget);
     this.composer.setPixelRatio(pixelRatio);
     this.composer.setSize(width, height);
-    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.renderPass = new RenderPass(this.scene, this.camera);
+    this.composer.addPass(this.renderPass);
     this.composer.addPass(new ShaderPass(NAN_SCRUB_SHADER));
     // High luminance threshold (0.88) ensures ONLY true glowing emissives bloom softly!
     this.bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.34, 0.42, 0.88);
@@ -199,6 +208,10 @@ export class SceneController {
 
     this.diorama = new DioramaRenderer(this.engine);
     this.scene.add(this.diorama.root);
+
+    this.systemMap = new SystemMapController(this.engine, this.renderer.domElement, {
+      onSelectBodyFromSystemMap: (bodyId) => this.callbacks.onSelectBodyFromSystemMap?.(bodyId),
+    });
 
     // Smoothly welcome the player onto the starting civilization's capital settlement!
     this.focusInitialCapital(true);
@@ -221,6 +234,23 @@ export class SceneController {
   /** Shows the 3-ring prayer radius of the civ that sacrificed the selected card (null hides it). */
   public setPrayerHighlightCivId(civId: number | null): void {
     this.planetMesh.setPrayerHighlightCivId(civId);
+  }
+
+  public getViewMode(): SceneViewMode {
+    return this.viewMode;
+  }
+
+  /** Toggles between the planet surface scene and the interactive 3D system map (same renderer & bloom chain). */
+  public setViewMode(mode: SceneViewMode): void {
+    if (this.viewMode === mode) return;
+    this.viewMode = mode;
+    const system = mode === 'system';
+    this.orbitalCamera.setInputEnabled(!system);
+    this.systemMap.setActive(system);
+    this.renderPass.scene = system ? this.systemMap.scene : this.scene;
+    this.renderPass.camera = system ? this.systemMap.camera : this.camera;
+    if (system) this.planetMesh.setHoveredTile(null, this.activeAction);
+    this.renderer.domElement.style.cursor = system ? 'grab' : '';
   }
 
   public setActiveAction(action: WorldActionId): void {
@@ -336,6 +366,7 @@ export class SceneController {
     this.renderer.domElement.removeEventListener('pointerleave', this.handlePointerLeave);
 
     this.orbitalCamera.dispose();
+    this.systemMap.dispose();
     this.planetMesh.dispose();
     this.diorama.dispose();
     this.composer.dispose();
@@ -382,6 +413,14 @@ export class SceneController {
     // 1. Advance deterministic world simulation
     if (this.speed > 0) {
       this.engine.step(dt * this.speed);
+    }
+
+    // System map view: the surface scene is hidden — only the map animates & renders
+    if (this.viewMode === 'system') {
+      this.systemMap.update();
+      if (this.bloomEnabled) this.composer.render();
+      else this.renderer.render(this.systemMap.scene, this.systemMap.camera);
+      return;
     }
 
     // 2. Keep follow target synced with live citizen position
@@ -476,6 +515,7 @@ export class SceneController {
   }
 
   private readonly handlePointerMove = (e: PointerEvent): void => {
+    if (this.viewMode === 'system') return;
     if (this.orbitalCamera.isPointerDragging()) {
       this.renderer.domElement.style.cursor = 'grabbing';
       this.planetMesh.setHoveredTile(null, this.activeAction);
@@ -500,7 +540,7 @@ export class SceneController {
   };
 
   private readonly handlePointerDown = (e: PointerEvent): void => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || this.viewMode === 'system') return;
     this.pointerDown = true;
     this.pointerDownX = e.clientX;
     this.pointerDownY = e.clientY;
@@ -587,5 +627,6 @@ export class SceneController {
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
     this.composer.setSize(width, height);
+    this.systemMap.resize(width, height);
   }
 }

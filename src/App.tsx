@@ -110,6 +110,8 @@ export function App() {
   const [welcomeFromHelp, setWelcomeFromHelp] = useState<boolean>(false);
   const [overlayMode, setOverlayMode] = useState<OverlayMode>('normal');
   const [speed, setSpeed] = useState<number>(0);
+  const [viewMode, setViewMode] = useState<'surface' | 'system'>('surface');
+  const selectBodyFromMapRef = useRef<(bodyId: CelestialBodyId) => void>(() => {});
   const lastNonZeroSpeedRef = useRef<number>(1);
   const speedBeforeDilemmaRef = useRef<number | null>(null);
   const [selection, setSelection] = useState<SelectionTarget>(null);
@@ -315,6 +317,7 @@ export function App() {
         orbitalFactorRef.current = orbitalFactor;
         syncMusicContext();
       },
+      onSelectBodyFromSystemMap: (bodyId: CelestialBodyId) => selectBodyFromMapRef.current(bodyId),
     });
     sceneRef.current = scene;
     scene.applyVisualSettings({
@@ -460,7 +463,9 @@ export function App() {
         e.preventDefault();
         setSpeed((curr) => (curr === 0 ? lastNonZeroSpeedRef.current || 1 : 0));
       } else if (e.key === 'Escape') {
-        if (welcomeOpen) {
+        if (viewMode === 'system') {
+          setViewMode('surface');
+        } else if (welcomeOpen) {
           setWelcomeOpen(false);
         } else if (settingsOpen) {
           setSettingsOpen(false);
@@ -490,7 +495,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeDrawer, newWorldOpen, settingsOpen, welcomeOpen]);
+  }, [activeDrawer, newWorldOpen, settingsOpen, viewMode, welcomeOpen]);
 
   // Handlers
   const handleSelect = useCallback((target: SelectionTarget) => {
@@ -568,6 +573,23 @@ export function App() {
     },
     [bumpUi, showToast],
   );
+
+  // Phase 6B: 3D system map — toggles the scene view; clicking a discovered body visits its surface
+  useEffect(() => {
+    sceneRef.current?.setViewMode(viewMode);
+  }, [viewMode]);
+
+  const handleToggleSystemMap = useCallback(() => {
+    setViewMode((v) => (v === 'system' ? 'surface' : 'system'));
+  }, []);
+
+  useEffect(() => {
+    selectBodyFromMapRef.current = (bodyId: CelestialBodyId) => {
+      setViewMode('surface');
+      sceneRef.current?.setViewMode('surface');
+      if (engineRef.current?.state.activeBodyId !== bodyId) handleSelectBody(bodyId);
+    };
+  }, [handleSelectBody]);
 
   const handleRenameTarget = useCallback(
     (target: SelectionTarget, newName: string) => {
@@ -1091,10 +1113,28 @@ export function App() {
         celestialBodies={world.celestialBodies}
         activeBodyId={world.activeBodyId}
         onSelectBody={handleSelectBody}
+        viewMode={viewMode}
+        onToggleSystemMap={handleToggleSystemMap}
       />
 
       {/* Off-world view banner: the home simulation keeps running in the background */}
-      {world.activeBodyId !== 'home' && (
+      {viewMode === 'system' && (
+        <div className="obs-panel-strong pointer-events-auto fixed top-[3.75rem] left-1/2 z-30 flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-2.5 rounded-full border-[#67d4f1]/45 py-1 pl-3.5 pr-1 text-xs text-[#eef4fa]">
+          <span className="truncate">
+            🪐 <strong className="font-display font-semibold text-[#67d4f1]">Systemkarte</strong>{' '}
+            <span className="text-[#93a4b8]">— entdeckte Welt anklicken zum Besuchen · ESC für Planetenansicht</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setViewMode('surface')}
+            className="shrink-0 rounded-full border border-[#67d4f1]/50 bg-[#67d4f1]/15 px-2.5 py-0.5 text-xs font-semibold text-[#67d4f1] transition hover:bg-[#67d4f1]/25 cursor-pointer"
+          >
+            Zur Planetenansicht
+          </button>
+        </div>
+      )}
+
+      {viewMode === 'surface' && world.activeBodyId !== 'home' && (
         <div className="obs-panel-strong pointer-events-auto fixed top-[3.75rem] left-1/2 z-30 flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-2.5 rounded-full border-[#67d4f1]/45 py-1 pl-3.5 pr-1 text-xs text-[#eef4fa]">
           <span className="truncate">
             {engine.getActiveBody().icon} Ansicht:{' '}

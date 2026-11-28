@@ -448,6 +448,9 @@ export const BIOME_LABELS: Record<Biome, string> = {
   lunar_regolith: 'Mond-Regolith',
   lunar_maria: 'Mondmeer (Basalt)',
   lunar_crater: 'Mondkrater',
+  ares_rust: 'Rostwüste (Ares-IV)',
+  pyros_basalt: 'Glutbasalt (Pyros)',
+  kryos_ice: 'Ewiges Eis (Kryos-II)',
 };
 
 export const RESOURCE_LABELS: Record<ResourceType, string> = {
@@ -476,6 +479,9 @@ export const RESOURCE_LABELS: Record<ResourceType, string> = {
   starmetal: '✨ Sternen-Erz (begrenzt!)',
   helium3: '⚡ Helium-3 (Fusions-Treibstoff)',
   lunar_titanium: '🛡️ Mond-Titan',
+  water_ice: '🧊 Wassereis-Feld',
+  dark_crystal: '🔷 Dunkler Kristall',
+  xeno_relic: '🏛️ Xeno-Reliktstätte',
 };
 
 export const LANDMARK_LABELS: Record<LandmarkType, string> = {

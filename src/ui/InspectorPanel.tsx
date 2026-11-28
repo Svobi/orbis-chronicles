@@ -58,6 +58,7 @@ import { DECREE_BY_ID } from '../sim/decrees';
 import { DIPLOMACY_STATUS_META } from '../sim/diplomacyAndEvents';
 import { WorldEngine } from '../sim/engine';
 import { WONDER_BY_ID } from '../sim/mythsAndWonders';
+import { XENO_FRAGMENT_META } from '../sim/xeno';
 import {
   BuildingType,
   Citizen,
@@ -66,6 +67,7 @@ import {
   CitizenState,
   Civilization,
   DomesticatedSpecies,
+  MasteryDomainId,
   MemoryEntry,
   MythKind,
   OffworldColony,
@@ -76,6 +78,9 @@ import {
   Tile,
 } from '../sim/types';
 import { Vec3 } from '../sim/vec3';
+
+/** Phase 6A/6B space domains, grouped under 🚀 Sterne in the Civ Inspector. */
+const STAR_MASTERY_IDS: MasteryDomainId[] = ['astro_craft', 'colony_craft', 'xeno_craft', 'terraform_craft'];
 
 const SPECIES_BADGES: Record<DomesticatedSpecies, string> = {
   cattle: '🐄 Rinder',
@@ -1985,9 +1990,14 @@ export function InspectorPanel({
                   const pct = Math.max(0, Math.min(100, skill));
                   return (
                     <div key={d.id} className="space-y-2">
-                      {d.id === 'astro_craft' && (
+                      {d.id === MASTERY_DOMAINS[0].id && (
+                        <div className="text-xs font-semibold text-[#34d399]">
+                          🌍 Erde ({MASTERY_DOMAINS.length - STAR_MASTERY_IDS.length})
+                        </div>
+                      )}
+                      {d.id === STAR_MASTERY_IDS[0] && (
                         <div className="border-t border-[#2a384a] pt-3 text-xs font-semibold text-[#67d4f1]">
-                          🚀 Raumfahrt & Sterne
+                          🚀 Sterne ({STAR_MASTERY_IDS.length})
                         </div>
                       )}
                       <div className="obs-card space-y-2 rounded-lg p-2.5">
@@ -2624,6 +2634,7 @@ export function InspectorPanel({
   const renderOffworldTile = (tile: Tile) => {
     const body = engine.getActiveBody();
     const colony = state.colonies.find((c) => c.bodyId === body.id && c.tileId === tile.id) ?? null;
+    const xenoSite = state.xenoSites.find((x) => x.bodyId === body.id && x.tileId === tile.id) ?? null;
     const latDeg = Math.round((Math.asin(Math.max(-1, Math.min(1, tile.center.y))) * 180) / Math.PI);
     const lonDeg = Math.round((Math.atan2(tile.center.x, tile.center.z) * 180) / Math.PI);
     const latLabel = `${Math.abs(latDeg)}° ${latDeg >= 0 ? 'N' : 'S'}`;
@@ -2677,6 +2688,39 @@ export function InspectorPanel({
 
         <div className="flex-1 space-y-3.5 overflow-y-auto p-3.5">
           {colony && renderColonyCard(colony)}
+
+          {xenoSite && (
+            <section className="obs-card space-y-2 rounded-lg border-[#34d399]/35 p-3 text-xs">
+              <div className="flex items-start justify-between gap-2">
+                <span className="font-display font-semibold text-[#eef4fa]">🏛️ {xenoSite.name}</span>
+                <span
+                  className={`font-display shrink-0 rounded-full border px-2 py-0.5 font-semibold ${
+                    xenoSite.excavatedByCivId !== null
+                      ? 'border-[#34d399]/50 bg-[#34d399]/15 text-[#34d399]'
+                      : 'border-[#2a384a] bg-[#1a2330] text-[#93a4b8]'
+                  }`}
+                >
+                  {xenoSite.excavatedByCivId !== null
+                    ? `${XENO_FRAGMENT_META[xenoSite.techFragment].icon} ${XENO_FRAGMENT_META[xenoSite.techFragment].label}`
+                    : '❔ Fragment'}
+                </span>
+              </div>
+              <p className="italic leading-snug text-[#93a4b8]">{xenoSite.lore}</p>
+              <MeterBar
+                label="⛏️ Ausgrabung"
+                value={xenoSite.excavationProgress}
+                colorClass="bg-[#34d399]"
+                valueText={`${Math.round(xenoSite.excavationProgress)} %`}
+              />
+              <div className="font-display tabular-nums text-[#93a4b8]">
+                Gefahr{' '}
+                <span className={xenoSite.hazardLevel >= 0.65 ? 'text-[#f87171]' : 'text-[#f5b942]'}>
+                  {Math.round(xenoSite.hazardLevel * 100)} %
+                </span>{' '}
+                · Unfälle unter 25 % Xeno-Technologie
+              </div>
+            </section>
+          )}
 
           <section className="grid grid-cols-2 gap-2 text-xs">
             <div className="obs-card rounded-lg p-2.5">

@@ -11,6 +11,7 @@ import {
   getMasteryEfficiency,
   getTotalFood,
 } from './data/economyCatalog';
+import { RESOURCE_LABELS } from './data/catalog';
 import { ProductionHooks, advanceMastery } from './production';
 import { SeededRng } from './rng';
 import {
@@ -46,7 +47,12 @@ export const COLONY_BUILDING_META: Record<ColonyBuildingType, { label: string; i
   he3_extractor: { label: 'Helium-3-Extraktor', icon: '⚡' },
   pressure_dome: { label: 'Druckkuppel', icon: '🫧' },
   lunar_observatory: { label: 'Mond-Observatorium', icon: '🔭' },
+  fusion_reactor: { label: 'Fusionsreaktor', icon: '⚛️' },
+  xeno_lab: { label: 'Xeno-Labor', icon: '👽' },
 };
+
+/** Off-world deposits colonies extract autonomously (Xeno-Reliktstätten only once their ruin is excavated). */
+const COLONY_EXTRACTABLE = new Set<string>(['helium3', 'lunar_titanium', 'water_ice', 'dark_crystal', 'xeno_relic']);
 
 const COLONY_NAMES = ['Tranquilla', 'Lumen', 'Kopernika', 'Aurora', 'Mare Nova', 'Helios', 'Selenis', 'Argentum'];
 
@@ -98,13 +104,20 @@ export function foundColony(
     blocked.add(c.tileId);
     for (const n of tiles[c.tileId]?.neighbors ?? []) blocked.add(n);
   }
-  const depositValue = (resource: string, amount: number): number =>
-    resource === 'helium3' ? 3 * (amount / 50) : resource === 'lunar_titanium' ? 2 * (amount / 50) : 0;
+  const DEPOSIT_WEIGHT: Record<string, number> = {
+    helium3: 3,
+    lunar_titanium: 2,
+    dark_crystal: 2.5,
+    water_ice: 1.5,
+    xeno_relic: 1.5,
+  };
+  const depositValue = (resource: string, amount: number): number => (DEPOSIT_WEIGHT[resource] ?? 0) * (amount / 50);
 
   let best = -1;
   let bestScore = -1;
+  const ruinTiles = new Set(state.xenoSites.filter((x) => x.bodyId === bodyId).map((x) => x.tileId));
   for (const t of tiles) {
-    if (blocked.has(t.id)) continue;
+    if (blocked.has(t.id) || ruinTiles.has(t.id)) continue;
     let score = depositValue(t.resource, t.resourceAmount);
     const inReach = new Set([t.resource]);
     for (const n of t.neighbors) {
@@ -128,7 +141,7 @@ export function foundColony(
     civId: civ.id,
     bodyId,
     tileId: best,
-    name: freeName ?? `Mondkolonie ${state.colonies.length + 1}`,
+    name: freeName ?? `Kolonie ${state.colonies.length + 1}`,
     foundedYear: state.year,
     tier: 'outpost',
     population: Math.max(2, mission.crew),
@@ -146,10 +159,14 @@ export function foundColony(
   if (!tile.customName) tile.customName = colony.name;
   state.colonies.push(colony);
 
-  const msg = `🌕 Mond-Kolonie! ${civ.name} gründet „${colony.name}“ auf ${body.name} — erster Fußabdruck im Regolith! (+20 ⚡)`;
-  pushSpaceMemory(state.chronicle, { year: state.year, icon: '🌕', text: msg }, 50);
-  hooks.onTicker('🌕', msg, null, { civId: civ.id });
-  hooks.onWorldPoints(20);
+  const isExo = body.kind !== 'moon';
+  const msg = isExo
+    ? `${body.icon} Exoplaneten-Kolonie! ${civ.name} gründet „${colony.name}“ auf ${body.name} — die erste Siedlung unter fremder Sonne! (+30 ⚡)`
+    : `🌕 Mond-Kolonie! ${civ.name} gründet „${colony.name}“ auf ${body.name} — erster Fußabdruck im Regolith! (+20 ⚡)`;
+  if (isExo) colony.chronicle[0] = { year: state.year, icon: body.icon, text: `Gegründet von der Crew der „${mission.name}“.` };
+  pushSpaceMemory(state.chronicle, { year: state.year, icon: isExo ? body.icon : '🌕', text: msg }, 50);
+  hooks.onTicker(isExo ? body.icon : '🌕', msg, null, { civId: civ.id });
+  hooks.onWorldPoints(isExo ? 30 : 20);
   hooks.onSoundCue('milestone');
   advanceMastery(state, civ, 'colony_craft', 3, null, hooks);
   return colony;
@@ -253,7 +270,13 @@ export function stepColoniesYearly(state: WorldState, rng: SeededRng, hooks: Spa
     const extractor = colony.buildings.includes('he3_extractor') ? 1.7 : 1;
     for (const tid of [colony.tileId, ...tile.neighbors]) {
       const t = tiles[tid];
-      if (!t || t.resourceAmount <= 0 || (t.resource !== 'helium3' && t.resource !== 'lunar_titanium')) continue;
+      if (!t || t.resourceAmount <= 0 || !COLONY_EXTRACTABLE.has(t.resource)) continue;
+      if (
+        t.resource === 'xeno_relic' &&
+        !state.xenoSites.some((x) => x.bodyId === colony.bodyId && x.tileId === tid && x.recoveredByCivIds.includes(civ.id))
+      ) {
+        continue;
+      }
       const def = DEPOSIT_HARVEST_TABLE[t.resource];
       if (!def) continue;
       const skill = civ.mastery[def.domain];
@@ -265,7 +288,7 @@ export function stepColoniesYearly(state: WorldState, rng: SeededRng, hooks: Spa
       if (amount <= 0) continue;
       addGood(g, def.primaryGood, amount);
       if (def.primaryGood === 'helium3') colony.he3Harvested = Number((colony.he3Harvested + amount).toFixed(1));
-      else colony.titaniumHarvested = Number((colony.titaniumHarvested + amount).toFixed(1));
+      else if (def.primaryGood === 'lunar_titanium') colony.titaniumHarvested = Number((colony.titaniumHarvested + amount).toFixed(1));
       for (const bp of def.byProducts ?? []) {
         if (skill >= (bp.minSkill ?? 0) && rng.chance(bp.chance)) {
           addGood(g, bp.good, bp.amount);
@@ -274,7 +297,7 @@ export function stepColoniesYearly(state: WorldState, rng: SeededRng, hooks: Spa
       }
       t.resourceAmount = Math.max(0, Number((t.resourceAmount - amount * def.depleteFactor * 2).toFixed(1)));
       if (t.resourceAmount <= 0.5) {
-        const label = t.resource === 'helium3' ? 'Helium-3-Ader' : 'Mond-Titan-Vorkommen';
+        const label = RESOURCE_LABELS[t.resource].replace(/^\S+\s/, '');
         t.resourceAmount = 0;
         note('⛏️', `Ein ${label} ist erschöpft.`);
         hooks.onTicker('⛏️', `${colony.name}: Ein ${label} auf ${body.name} ist erschöpft!`, null, { civId: civ.id });
@@ -324,6 +347,36 @@ export function stepColoniesYearly(state: WorldState, rng: SeededRng, hooks: Spa
       hooks.onTicker('🔭', msg, null, { civId: civ.id });
       hooks.onWorldPoints(20);
       hooks.onSoundCue('milestone');
+    }
+
+    // 5b. Phase 6B: Fusionsreaktor (Raumfahrt ≥ 55 %) & Xeno-Labor next to an unexcavated ruin
+    if (
+      !colony.buildings.includes('fusion_reactor') &&
+      civ.mastery.astro_craft >= 55 &&
+      getGood(g, 'helium3') >= 4 &&
+      getBuildMetal(colony) >= 4
+    ) {
+      consumeBuildMetal(colony, 4);
+      colony.buildings.push('fusion_reactor');
+      note('⚛️', 'Der Fusionsreaktor zündet — Strom für Kuppeln und Grabungen!');
+      hooks.onTicker('⚛️', `${colony.name} (${civ.name}) zündet einen Helium-3-Fusionsreaktor!`, null, { civId: civ.id });
+    }
+    if (colony.buildings.includes('fusion_reactor') && getGood(g, 'helium3') >= 2) {
+      // Reactor power: 2 He-3 → 1 Fusionszelle and steadier life support
+      addGood(g, 'helium3', -2);
+      addGood(g, 'fusion_cell', 1);
+      colony.lifeSupport = Math.min(100, colony.lifeSupport + 4);
+    }
+    const unexcavatedRuin = state.xenoSites.some((x) => x.bodyId === colony.bodyId && !x.recoveredByCivIds.includes(civ.id));
+    if (!colony.buildings.includes('xeno_lab') && unexcavatedRuin && colony.population >= 4 && getBuildMetal(colony) >= 3) {
+      consumeBuildMetal(colony, 3);
+      colony.buildings.push('xeno_lab');
+      note('👽', 'Ein Xeno-Labor erforscht die fremden Ruinen.');
+      hooks.onTicker('👽', `${colony.name} (${civ.name}) eröffnet ein Xeno-Labor an den fremden Ruinen!`, null, { civId: civ.id });
+    }
+    if (body.kind !== 'moon' && rng.chance(0.5)) {
+      // Living on a hostile exoplanet teaches the first steps of terraforming
+      advanceMastery(state, civ, 'terraform_craft', 0.6, null, hooks);
     }
 
     // 6. Learning by living: every colony year teaches Astro-Kolonisation

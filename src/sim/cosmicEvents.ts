@@ -290,6 +290,8 @@ export function stepCosmicAndRuinsYearly(
       if (!nearestCiv.alienTechs.includes(ship.techName)) {
         nearestCiv.alienTechs.push(ship.techName);
       }
+      // Phase 6B: studying alien wreckage gives a 10 % head start in Xeno-Technologie
+      nearestCiv.mastery.xeno_craft = Math.max(nearestCiv.mastery.xeno_craft ?? 0, 10);
       hooks.onWorldPoints(16);
       hooks.onEffect('sacrifice', shipTile, '#38bdf8', 2.0);
       hooks.onSoundCue('milestone');

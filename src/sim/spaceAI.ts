@@ -1,18 +1,35 @@
 import { getArtifactBonusesForCiv } from './artifacts';
+import { INTERPLANETARY_BODY_IDS } from './celestial';
 import { COLONY_TIER_META, SpaceHooks, getCivColonies } from './colonies';
-import { MASTERY_BY_ID, PRODUCTION_RECIPES, addGood, getGood, getMasteryEfficiency } from './data/economyCatalog';
+import {
+  MASTERY_BY_ID,
+  PRODUCTION_RECIPES,
+  addGood,
+  getGood,
+  getMasteryEfficiency,
+  getTotalFood,
+} from './data/economyCatalog';
 import { getDecreeModifiersForCiv } from './decrees';
-import { canAffordLaunch, getYearFraction, launchMission } from './missions';
+import { canAffordLaunch, canUseFusionDrive, getYearFraction, launchColonySupplyFreighter, launchMission } from './missions';
 import { advanceMastery, syncLegacyStockpile } from './production';
 import { SeededRng } from './rng';
-import { Civilization, GoodId, Settlement, WorldState } from './types';
+import { Civilization, GoodId, OffworldColony, Settlement, WorldState } from './types';
 
 /** Space recipes the AI prepares on demand before a launch (target stock, recipe id). */
 const LAUNCH_PREP: { recipeId: string; good: GoodId; target: number }[] = [
   { recipeId: 'fuel_rocket_h2', good: 'rocket_fuel', target: 8 },
   { recipeId: 'pack_life_support', good: 'life_support', target: 6 },
   { recipeId: 'forge_hull_plating', good: 'hull_plating', target: 2 },
+  // Phase 6B: keep a reserve of Fusionszellen for the fusion drive (Epoch 7)
+  { recipeId: 'fuse_helium3', good: 'fusion_cell', target: 4 },
 ];
+
+/** Dry or needy colonies: water < 8, life-support kits < 4 or food < 6. */
+export function isColonyNeedy(colony: OffworldColony): boolean {
+  return (
+    getGood(colony.goods, 'water') < 8 || getGood(colony.goods, 'life_support') < 4 || getTotalFood(colony.goods) < 6
+  );
+}
 
 /** Runs one space recipe at the launch site (lossy at low mastery, always teaches the domain). */
 function runSpaceRecipe(
@@ -49,9 +66,10 @@ function runSpaceRecipe(
 
 /**
  * Autonomous yearly space planning for every civilization in Epoch 6+ with a Spaceport:
- * prepares rocket fuel / life support / hull plating, launches the first Moon expedition,
- * sends colony ships to grow the outpost and dispatches periodic supply freighters
- * (which bring Helium-3 & Mond-Titan back home).
+ * prepares rocket fuel / life support / hull plating / Fusionszellen, launches the first Moon expedition,
+ * sends colony ships to grow the outpost, dispatches recurring Supply Freighters to dry or needy colonies
+ * (from home, or water from an ice colony such as Kryos-II) — freighters haul Helium-3, Dunkle Kristalle,
+ * Alien-Legierung & Mond-Titan home — and, with the fusion drive, sends colony ships to discovered exoplanets.
  */
 export function stepSpaceAIYearly(state: WorldState, rng: SeededRng, hooks: SpaceHooks): void {
   const now = getYearFraction(state);
@@ -66,10 +84,38 @@ export function stepSpaceAIYearly(state: WorldState, rng: SeededRng, hooks: Spac
     }
     syncLegacyStockpile(site);
 
+    const colonies = getCivColonies(state, civ.id);
+    const enRoute = state.missions.filter((m) => m.civId === civ.id && m.status === 'en_route');
+
+    // 1. Recurring Supply Freighters to dry / needy colonies (one per colony in flight at a time)
+    let suppliedThisYear = false;
+    const needy = colonies
+      .filter((c) => isColonyNeedy(c) && !enRoute.some((m) => m.targetColonyId === c.id && m.toBodyId === c.bodyId))
+      .sort((a, b) => a.lifeSupport - b.lifeSupport);
+    for (const colony of needy) {
+      const iceSource =
+        getGood(colony.goods, 'water') < 8
+          ? colonies.find(
+              (c) =>
+                c.id !== colony.id &&
+                c.bodyId === 'kryos_ii' &&
+                getGood(c.goods, 'water') + getGood(c.goods, 'water_ice') * 2 >= c.population * 1.5 + 6,
+            )
+          : undefined;
+      if (iceSource && launchColonySupplyFreighter(state, civ, iceSource, colony, hooks)) {
+        suppliedThisYear = true;
+        continue;
+      }
+      if (!suppliedThisYear && canAffordLaunch(site, 'freighter')) {
+        launchMission(state, civ, site, 'freighter', rng, hooks, colony);
+        suppliedThisYear = true;
+      }
+    }
+
     const own = state.missions.filter((m) => m.civId === civ.id && m.fromBodyId === 'home');
-    if (own.some((m) => m.status === 'en_route')) continue;
+    if (suppliedThisYear || own.some((m) => m.status === 'en_route')) continue;
     const sinceLast = own.length > 0 ? now - Math.max(...own.map((m) => m.launchYear)) : Infinity;
-    const colony = getCivColonies(state, civ.id).find((c) => c.bodyId === 'moon') ?? null;
+    const colony = colonies.find((c) => c.bodyId === 'moon') ?? null;
     // Sternensehnsucht & Space Artifacts: launches come faster
     const pace =
       getDecreeModifiersForCiv(state.activeDecrees, civ.id).spaceProgressMult *
@@ -79,11 +125,26 @@ export function stepSpaceAIYearly(state: WorldState, rng: SeededRng, hooks: Spac
       if (sinceLast >= 1.5 / pace) launchMission(state, civ, site, 'expedition', rng, hooks);
       continue;
     }
+
+    // 2. Fusion drive: autonomous exoplanet colony ships to discovered worlds without an own colony
+    if (civ.epoch >= 7 && canUseFusionDrive(civ, site) && sinceLast >= 2 / pace && canAffordLaunch(site, 'colony_ship')) {
+      const target = INTERPLANETARY_BODY_IDS.map((id) => state.celestialBodies.find((b) => b.id === id)).find(
+        (b) => b !== undefined && b.discovered && b.tiles.length > 0 && !colonies.some((c) => c.bodyId === b.id),
+      );
+      if (target) {
+        launchMission(state, civ, site, 'colony_ship', rng, hooks, null, target.id);
+        continue;
+      }
+    }
+
     const roomToGrow = colony.population < Math.min(12, COLONY_TIER_META[colony.tier].popCap - 2);
     if (roomToGrow && sinceLast >= 3 / pace && colony.lifeSupport >= 60 && canAffordLaunch(site, 'colony_ship')) {
       launchMission(state, civ, site, 'colony_ship', rng, hooks, colony);
     } else if (sinceLast >= 3 / pace || (colony.lifeSupport < 45 && sinceLast >= 1)) {
-      launchMission(state, civ, site, 'freighter', rng, hooks, colony);
+      // Routine round trips also cycle through the exoplanet colonies to collect their ores
+      const exo = colonies.filter((c) => c.bodyId !== 'moon');
+      const target = exo.length > 0 && rng.chance(0.5) ? exo[rng.int(0, exo.length - 1)] : colony;
+      launchMission(state, civ, site, 'freighter', rng, hooks, target);
     }
   }
 }

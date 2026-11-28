@@ -88,6 +88,9 @@ const MAX_HELIUM3_CRYSTALS = 600;
 const MAX_TITANIUM_OUTCROPS = 600;
 // Phase 6A: lunar colony structures, decorative lunar astronauts & in-flight rockets
 const MAX_COLONY_PROPS = 48;
+// Phase 6B: Xeno-Ruin obelisk rings & floating relic crystals
+const MAX_XENO_OBELISKS = 48;
+const MAX_XENO_CRYSTALS = 16;
 const MAX_LUNAR_ASTRONAUTS = 144;
 const MAX_ROCKETS = 16;
 const ROCKET_MAX_ALTITUDE = 9;
@@ -897,6 +900,11 @@ export class DioramaRenderer {
   private helium3Mesh!: THREE.InstancedMesh;
   private titaniumMesh!: THREE.InstancedMesh;
   private helium3Mat!: THREE.MeshStandardMaterial;
+  // Phase 6B: Xeno-Ruins (offworldGroup)
+  private xenoObeliskMesh!: THREE.InstancedMesh;
+  private xenoCrystalMesh!: THREE.InstancedMesh;
+  private xenoGlowMat!: THREE.MeshStandardMaterial;
+  private xenoCrystalTransforms: { pos: THREE.Vector3; quat: THREE.Quaternion; scale: number; seed: number }[] = [];
   // Phase 6A: lunar colony structures (offworldGroup)
   private colonyDomeShellMesh!: THREE.InstancedMesh;
   private colonyDomeBaseMesh!: THREE.InstancedMesh;
@@ -921,6 +929,7 @@ export class DioramaRenderer {
     suitColor: THREE.Color;
   }[] = [];
   private lastOffworldSignature = '';
+  private readonly tmpXenoUp = new THREE.Vector3();
   private observatoryTransforms: { pos: THREE.Vector3; quat: THREE.Quaternion; seed: number }[] = [];
   // Phase 6A: rising rockets from home spaceports (homeGroup pool)
   private rocketMesh!: THREE.InstancedMesh;
@@ -2060,7 +2069,9 @@ export class DioramaRenderer {
       // Gentle glow pulse on the Helium-3 vents; the home simulation keeps running unseen
       this.helium3Mat.emissiveIntensity = 1.1 + Math.sin(elapsedTime * 2.4) * 0.35;
       this.colonyDomeMat.emissiveIntensity = 0.75 + Math.sin(elapsedTime * 1.3) * 0.2;
+      this.xenoGlowMat.emissiveIntensity = 1.0 + Math.sin(elapsedTime * 1.7) * 0.4;
       if (this.computeOffworldSignature() !== this.lastOffworldSignature) this.rebuildOffworldProps();
+      this.animateXenoCrystals(elapsedTime);
       this.animateObservatories(elapsedTime);
       this.animateLunarAstronauts(elapsedTime);
       return;
@@ -2163,6 +2174,20 @@ export class DioramaRenderer {
       new THREE.MeshStandardMaterial({ color: 0xc7d2fe, roughness: 0.28, metalness: 0.85 }),
     );
     this.titaniumMesh = new THREE.InstancedMesh(outcropGeo, titaniumMat, MAX_TITANIUM_OUTCROPS);
+
+    // Phase 6B: Xeno-Ruins — dark tapered obelisks with emerald glyph glow + floating relic crystals
+    const obeliskGeo = this.trackGeo(new THREE.CylinderGeometry(0.022, 0.05, 0.36, 4, 1));
+    obeliskGeo.translate(0, 0.18, 0);
+    const obeliskMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x1a2330, emissive: 0x34d399, emissiveIntensity: 0.35, roughness: 0.4, metalness: 0.6 }),
+    );
+    this.xenoObeliskMesh = new THREE.InstancedMesh(obeliskGeo, obeliskMat, MAX_XENO_OBELISKS);
+    const relicGeo = this.trackGeo(new THREE.OctahedronGeometry(0.06, 0));
+    relicGeo.scale(0.7, 1.3, 0.7);
+    this.xenoGlowMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x6ee7b7, emissive: 0x34d399, emissiveIntensity: 1.1, roughness: 0.15, metalness: 0.2 }),
+    );
+    this.xenoCrystalMesh = new THREE.InstancedMesh(relicGeo, this.xenoGlowMat, MAX_XENO_CRYSTALS);
 
     // Phase 6A: lunar colony structures
     const metalMat = this.trackMat(
@@ -2270,6 +2295,8 @@ export class DioramaRenderer {
     for (const mesh of [
       this.helium3Mesh,
       this.titaniumMesh,
+      this.xenoObeliskMesh,
+      this.xenoCrystalMesh,
       this.colonyDomeShellMesh,
       this.colonyDomeBaseMesh,
       this.colonyExtractorMesh,
@@ -2347,7 +2374,59 @@ export class DioramaRenderer {
     }
     this.finalizeInstanced(this.helium3Mesh, heIdx);
     this.finalizeInstanced(this.titaniumMesh, tiIdx);
+    this.rebuildXenoRuinProps();
     this.rebuildColonyProps();
+  }
+
+  /** Ring of glowing obelisks around a hovering relic crystal on every Xeno-Ruin of the active body. */
+  private rebuildXenoRuinProps(): void {
+    const bodyId = this.engine.state.activeBodyId;
+    const tiles = this.engine.getActiveTiles();
+    let obIdx = 0;
+    this.xenoCrystalTransforms = [];
+    for (const site of this.engine.state.xenoSites) {
+      if (site.bodyId !== bodyId) continue;
+      const tile = tiles[site.tileId];
+      if (!tile) continue;
+      const n = 5;
+      for (let k = 0; k < n && obIdx < MAX_XENO_OBELISKS; k++) {
+        const a = site.id * 1.3 + (k / n) * Math.PI * 2;
+        const h = 0.8 + ((site.id + k) % 3) * 0.22;
+        this.placeOnTile(tile, Math.cos(a) * 0.2, Math.sin(a) * 0.2, a, 1, h, 1);
+        this.xenoObeliskMesh.setMatrixAt(obIdx++, this.dummy.matrix);
+      }
+      if (this.xenoCrystalTransforms.length < MAX_XENO_CRYSTALS) {
+        // Excavated ruins reveal a larger, brighter relic
+        const scale = site.excavatedByCivId !== null ? 1.5 : 1;
+        this.placeOnTile(tile, 0, 0, 0, scale, scale, scale);
+        this.xenoCrystalTransforms.push({
+          pos: this.dummy.position.clone(),
+          quat: this.dummy.quaternion.clone(),
+          scale,
+          seed: site.id * 2.3,
+        });
+      }
+    }
+    this.finalizeInstanced(this.xenoObeliskMesh, obIdx);
+    this.xenoCrystalMesh.count = this.xenoCrystalTransforms.length;
+  }
+
+  /** Relic crystals hover & spin above their ruins. */
+  private animateXenoCrystals(elapsedTime: number): void {
+    const transforms = this.xenoCrystalTransforms;
+    if (transforms.length === 0) return;
+    for (let i = 0; i < transforms.length; i++) {
+      const t = transforms[i];
+      this.tmpXenoUp.set(0, 1, 0).applyQuaternion(t.quat);
+      const bob = 0.24 + Math.sin(elapsedTime * 1.6 + t.seed) * 0.03;
+      this.dummy.position.copy(t.pos).addScaledVector(this.tmpXenoUp, bob * t.scale);
+      this.dummy.quaternion.copy(t.quat);
+      this.dummy.rotateY(elapsedTime * 0.9 + t.seed);
+      this.dummy.scale.setScalar(t.scale);
+      this.dummy.updateMatrix();
+      this.xenoCrystalMesh.setMatrixAt(i, this.dummy.matrix);
+    }
+    this.xenoCrystalMesh.instanceMatrix.needsUpdate = true;
   }
 
   /** Changes on the active off-world body that require a prop rebuild (deposits & colony growth). */
@@ -2356,6 +2435,9 @@ export class DioramaRenderer {
     let sig = `${bodyId}|`;
     for (const c of this.engine.state.colonies) {
       if (c.bodyId === bodyId) sig += `${c.id}:${c.tier}:${c.buildings.length},`;
+    }
+    for (const x of this.engine.state.xenoSites) {
+      if (x.bodyId === bodyId) sig += `x${x.id}:${x.excavatedByCivId ?? '-'},`;
     }
     let deposits = 0;
     for (const t of this.engine.getActiveTiles()) {

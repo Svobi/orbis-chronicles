@@ -57,6 +57,7 @@ export class OrbitalCamera {
   private lastX = 0;
   private lastY = 0;
   private isDragging = false;
+  private inputEnabled = true;
   private lastDragDeltaYaw = 0;
   private lastDragDeltaPitch = 0;
   private lastMoveTimestamp = 0;
@@ -118,6 +119,17 @@ export class OrbitalCamera {
 
   public isPointerDragging(): boolean {
     return this.isDragging;
+  }
+
+  /** Ignores pointer, wheel & key input while another view (the 3D system map) owns the canvas. */
+  public setInputEnabled(enabled: boolean): void {
+    this.inputEnabled = enabled;
+    if (!enabled) {
+      this.activePointerId = null;
+      this.activeButton = -1;
+      this.isDragging = false;
+      this.pressedKeys.clear();
+    }
   }
 
   public setSensitivity(scale: number): void {
@@ -356,6 +368,7 @@ export class OrbitalCamera {
   }
 
   private readonly handlePointerDown = (e: PointerEvent): void => {
+    if (!this.inputEnabled) return;
     // Left (0) = pan globe, Right (2) = tilt & spin around focused surface point
     if (e.button !== 0 && e.button !== 2) return;
     this.activePointerId = e.pointerId;
@@ -451,6 +464,7 @@ export class OrbitalCamera {
   };
 
   private readonly handleWheel = (e: WheelEvent): void => {
+    if (!this.inputEnabled) return;
     e.preventDefault();
     const normalized = THREE.MathUtils.clamp(e.deltaY, -160, 160);
     const zoomStep = normalized * (0.0065 + this.getOrbitalFactor() * 0.011);
@@ -465,7 +479,7 @@ export class OrbitalCamera {
   };
 
   private readonly handleKeyDown = (e: KeyboardEvent): void => {
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (!this.inputEnabled || e.ctrlKey || e.metaKey || e.altKey) return;
     if (isEditableElement(document.activeElement)) return;
     if (e.code === 'KeyR') {
       this.targetTiltAngle = 0;

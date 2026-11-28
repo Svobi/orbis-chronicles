@@ -52,7 +52,7 @@ describe('Phase 6: Celestial Body Switcher (Startplanet ↔ Mond + discoverable 
     }
 
     const locked = s.celestialBodies.filter((b) => !b.discovered).map((b) => b.id);
-    expect(locked).toEqual(['ares_exo', 'kryos_exo', 'xeno_exo']);
+    expect(locked).toEqual(['ares_exo', 'pyros', 'kryos_ii', 'xeno_exo']);
     for (const id of locked) {
       const body = s.celestialBodies.find((b) => b.id === id)!;
       expect(body.tiles).toHaveLength(0);
@@ -129,13 +129,13 @@ describe('Phase 6: Celestial Body Switcher (Startplanet ↔ Mond + discoverable 
     const engine = new WorldEngine({ seed: 6004 });
     engine.renamePlanet('Gaia Prime');
     expect(engine.getActiveBody().name).toBe('Gaia Prime');
-    engine.discoverBody('kryos_exo');
-    engine.setActiveBody('kryos_exo');
+    engine.discoverBody('kryos_ii');
+    engine.setActiveBody('kryos_ii');
 
     const json = serializeSaveFile(engine.state, createInitialDeck(new SeededRng(1)));
     const restored = deserializeSaveFile(json).world;
-    expect(restored.activeBodyId).toBe('kryos_exo');
-    expect(restored.celestialBodies.find((b) => b.id === 'kryos_exo')!.tiles).toHaveLength(642);
+    expect(restored.activeBodyId).toBe('kryos_ii');
+    expect(restored.celestialBodies.find((b) => b.id === 'kryos_ii')!.tiles).toHaveLength(642);
 
     // Pre-Phase-6 save: no celestial fields at all
     const legacy = JSON.parse(json);
@@ -143,7 +143,7 @@ describe('Phase 6: Celestial Body Switcher (Startplanet ↔ Mond + discoverable 
     delete legacy.world.celestialBodies;
     const migrated = deserializeSaveFile(JSON.stringify(legacy)).world;
     expect(migrated.activeBodyId).toBe('home');
-    expect(migrated.celestialBodies.map((b) => b.id)).toEqual(['home', 'moon', 'ares_exo', 'kryos_exo', 'xeno_exo']);
+    expect(migrated.celestialBodies.map((b) => b.id)).toEqual(['home', 'moon', 'ares_exo', 'pyros', 'kryos_ii', 'xeno_exo']);
     expect(migrated.celestialBodies[0].name).toBe('Gaia Prime');
   });
 });

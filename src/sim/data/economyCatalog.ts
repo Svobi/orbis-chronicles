@@ -1,6 +1,6 @@
 import { GoodId, GoodsStock, MasteryDomainId, MasteryMap, ResourceType } from '../types';
 
-export type GoodCategory = 'basic' | 'animal_nature' | 'craft' | 'metal_fuel' | 'luxury' | 'space';
+export type GoodCategory = 'basic' | 'animal_nature' | 'craft' | 'metal_fuel' | 'luxury' | 'space' | 'xeno';
 
 export interface GoodMeta {
   id: GoodId;
@@ -25,6 +25,7 @@ export const GOOD_CATEGORY_LABELS: Record<GoodCategory, { label: string; icon: s
   metal_fuel: { label: 'Metalle & Kraftstoffe', icon: '⚡' },
   luxury: { label: 'Juwelen & Luxus', icon: '💎' },
   space: { label: 'Raumfahrt', icon: '🚀' },
+  xeno: { label: 'Xeno-Technologie', icon: '👽' },
 };
 
 export const GOOD_CATALOG: GoodMeta[] = [
@@ -99,6 +100,11 @@ export const GOOD_CATALOG: GoodMeta[] = [
   { id: 'helium3', label: 'Helium-3', icon: '⚡', category: 'space', spoilRate: 0, tradeValue: 32 },
   { id: 'lunar_titanium', label: 'Mond-Titan', icon: '🔩', category: 'space', spoilRate: 0, tradeValue: 26 },
   { id: 'water_ice', label: 'Wassereis', icon: '🧊', category: 'space', spoilRate: 0, tradeValue: 8 },
+  // Phase 6B: Interplanetary & xeno goods
+  { id: 'fusion_cell', label: 'Fusionszelle', icon: '⚛️', category: 'space', spoilRate: 0, tradeValue: 48 },
+  { id: 'dark_crystal', label: 'Dunkler Kristall', icon: '🔷', category: 'space', spoilRate: 0, tradeValue: 44 },
+  { id: 'quantum_core', label: 'Quanten-Kern', icon: '💠', category: 'space', spoilRate: 0, tradeValue: 60 },
+  { id: 'alien_alloy', label: 'Alien-Legierung', icon: '🛸', category: 'xeno', spoilRate: 0, tradeValue: 55 },
 ];
 
 export const GOOD_BY_ID = new Map<GoodId, GoodMeta>(GOOD_CATALOG.map((g) => [g.id, g]));
@@ -289,6 +295,31 @@ export const MASTERY_DOMAINS: MasteryDomainMeta[] = [
     ],
     failureThought: 'Ein Riss in der Mondkuppel — drei Siedler mussten in die Notschleuse.',
   },
+  // Phase 6B: Stars domains
+  {
+    id: 'xeno_craft',
+    label: 'Xeno-Technologie',
+    icon: '👽',
+    tiers: [
+      { threshold: 0, label: 'Relikte bergen', unlockDesc: 'Gefährliche Ausgrabungen (Unfälle!)' },
+      { threshold: 25, label: 'Fragmente deuten', unlockDesc: 'Sichere Grabungen & erste Alien-Fragmente' },
+      { threshold: 55, label: 'Reverse-Engineering', unlockDesc: 'Fremde Bauteile nachbauen' },
+      { threshold: 85, label: 'Synthese', unlockDesc: 'Eigene Alien-Legierung herstellen' },
+    ],
+    failureThought: 'Ein fremdes Artefakt entlud sich mit grellem Blitz — die Grabungsmannschaft wich zurück!',
+  },
+  {
+    id: 'terraform_craft',
+    label: 'Planeten-Terraforming',
+    icon: '🌱',
+    tiers: [
+      { threshold: 0, label: 'Mikroben-Versuche', unlockDesc: 'Erste Algen in Druckbehältern' },
+      { threshold: 30, label: 'Atmosphären-Impfung', unlockDesc: 'Treibhausgase & Sauerstoff-Algen' },
+      { threshold: 60, label: 'Klima-Ingenieurswesen', unlockDesc: 'Spiegel, Polkappen & Ozeane' },
+      { threshold: 85, label: 'Lebende Welt', unlockDesc: 'Ein Exoplanet wird atembar' },
+    ],
+    failureThought: 'Die Algenkultur erfror in der dünnen Atmosphäre — die Biologen züchten robustere Stämme.',
+  },
 ];
 
 export const MASTERY_BY_ID = new Map<MasteryDomainId, MasteryDomainMeta>(
@@ -323,6 +354,8 @@ export function createInitialMastery(): MasteryMap {
     energy_craft: 0,
     astro_craft: 0,
     colony_craft: 0,
+    xeno_craft: 0,
+    terraform_craft: 0,
   };
 }
 
@@ -371,6 +404,7 @@ export function getDepositCategory(resource: ResourceType): DepositCategory | nu
     case 'fish':
       return 'animal';
     case 'freshwater':
+    case 'water_ice':
       return 'water';
     case 'stone':
     case 'clay':
@@ -385,6 +419,8 @@ export function getDepositCategory(resource: ResourceType): DepositCategory | nu
     case 'helium3':
     case 'lunar_titanium':
     case 'crystal':
+    case 'dark_crystal':
+    case 'xeno_relic':
       return 'ore';
     default:
       return null;
@@ -420,6 +456,10 @@ const DEPOSIT_MAX_CAPACITY: Record<Exclude<ResourceType, 'none'>, number> = {
   helium3: 750,
   lunar_titanium: 700,
   crystal: 650,
+  // Phase 6B: exoplanet deposits
+  water_ice: 600,
+  dark_crystal: 500,
+  xeno_relic: 350,
 };
 
 export function getDepositMaxCapacity(resource: ResourceType): number {
@@ -644,6 +684,29 @@ export const DEPOSIT_HARVEST_TABLE: Partial<Record<ResourceType, DepositHarvestD
     baseYield: 2,
     depleteFactor: 0.55,
     byProducts: [{ good: 'starmetal', chance: 0.03, amount: 1, minSkill: 60, announce: true }],
+  },
+  // Phase 6B: exoplanet deposits (harvested autonomously by off-world colonies)
+  water_ice: {
+    deposit: 'water_ice',
+    primaryGood: 'water',
+    domain: 'water_craft',
+    baseYield: 3,
+    depleteFactor: 0.35,
+    byProducts: [{ good: 'hydrogen', chance: 0.6, amount: 1, minSkill: 85 }],
+  },
+  dark_crystal: {
+    deposit: 'dark_crystal',
+    primaryGood: 'dark_crystal',
+    domain: 'optics_craft',
+    baseYield: 1.5,
+    depleteFactor: 0.6,
+  },
+  xeno_relic: {
+    deposit: 'xeno_relic',
+    primaryGood: 'alien_alloy',
+    domain: 'xeno_craft',
+    baseYield: 1,
+    depleteFactor: 0.7,
   },
 };
 
@@ -1096,6 +1159,31 @@ export const PRODUCTION_RECIPES: ProductionRecipe[] = [
     outputGood: 'life_support',
     baseOutput: 2,
     skillGain: 0.65,
+  },
+
+  // Phase 6B: Interplanetary chains (Epoch 7)
+  {
+    id: 'fuse_helium3',
+    label: 'Helium-3 zu Fusionszellen fusionieren',
+    domain: 'astro_craft',
+    minSkill: 50,
+    minEpoch: 7,
+    inputs: { helium3: 2, hydrogen: 2, electricity: 2 },
+    outputGood: 'fusion_cell',
+    baseOutput: 3,
+    skillGain: 0.3,
+    co2Delta: -0.5,
+  },
+  {
+    id: 'grow_quantum_core',
+    label: 'Quanten-Kern züchten',
+    domain: 'optics_craft',
+    minSkill: 85,
+    minEpoch: 7,
+    inputs: { dark_crystal: 1, electronics: 2, precision_optics: 1 },
+    outputGood: 'quantum_core',
+    baseOutput: 1,
+    skillGain: 0.25,
   },
 ];
 

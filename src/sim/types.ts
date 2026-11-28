@@ -17,7 +17,11 @@ export type Biome =
   // Off-world (Moon & exoplanets)
   | 'lunar_regolith'
   | 'lunar_maria'
-  | 'lunar_crater';
+  | 'lunar_crater'
+  // Phase 6B: exoplanet palettes (Ares-IV rust, Pyros basalt, Kryos-II ice)
+  | 'ares_rust'
+  | 'pyros_basalt'
+  | 'kryos_ice';
 
 /** All 21 natural deposits, living animal herds & cosmic resources on the 3D globe. */
 export type ResourceType =
@@ -50,7 +54,11 @@ export type ResourceType =
   | 'starmetal'
   // Lunar & off-world deposits
   | 'helium3'
-  | 'lunar_titanium';
+  | 'lunar_titanium'
+  // Phase 6B: exoplanet deposits (off-world only)
+  | 'water_ice'
+  | 'dark_crystal'
+  | 'xeno_relic';
 
 /** All raw & refined goods stored in settlements and traded between civilizations. */
 export type GoodId =
@@ -119,11 +127,16 @@ export type GoodId =
   | 'life_support'
   | 'helium3'
   | 'lunar_titanium'
-  | 'water_ice';
+  | 'water_ice'
+  // Phase 6B: Interplanetary & xeno goods
+  | 'fusion_cell'
+  | 'dark_crystal'
+  | 'quantum_core'
+  | 'alien_alloy';
 
 export type GoodsStock = Partial<Record<GoodId, number>>;
 
-/** 14 Learning-by-Doing Mastery Domains (0..100% per civilization; 0..24% has negative/lossy yields!). */
+/** 16 Learning-by-Doing Mastery Domains (0..100% per civilization; 0..24% has negative/lossy yields!). */
 export type MasteryDomainId =
   | 'water_craft'
   | 'wood_craft'
@@ -139,7 +152,10 @@ export type MasteryDomainId =
   | 'energy_craft'
   // Phase 6A: Stars domains
   | 'astro_craft'
-  | 'colony_craft';
+  | 'colony_craft'
+  // Phase 6B: Stars domains
+  | 'xeno_craft'
+  | 'terraform_craft';
 
 export type MasteryMap = Record<MasteryDomainId, number>;
 
@@ -765,7 +781,7 @@ export interface Civilization {
   alienStance?: 'friendly' | 'hostile';
   alienTechs: string[];
   meteorTechs: string[];
-  /** Phase 5/6A: 14 Learning-by-Doing Mastery domains (0..100%; 0..24% = negative/lossy yields!) */
+  /** Phase 5/6A/6B: 16 Learning-by-Doing Mastery domains (0..100%; 0..24% = negative/lossy yields!) */
   mastery: MasteryMap;
   /** Count of failed early production attempts (shows learning history!) */
   failedProductions: number;
@@ -812,8 +828,8 @@ export interface WorldTickerEvent {
   civId?: number;
 }
 
-export type CelestialBodyId = string; // 'home', 'moon', 'ares_exo', 'kryos_exo', 'xeno_exo', ...
-export type CelestialBodyKind = 'home_planet' | 'moon' | 'desert_exo' | 'ice_exo' | 'alien_exo';
+export type CelestialBodyId = string; // 'home', 'moon', 'ares_exo', 'pyros', 'kryos_ii', 'xeno_exo', ...
+export type CelestialBodyKind = 'home_planet' | 'moon' | 'desert_exo' | 'volcanic_exo' | 'ice_exo' | 'alien_exo';
 
 /** Simple circular orbit metadata (home system, astronomical units / game years). */
 export interface CelestialOrbit {
@@ -848,7 +864,14 @@ export interface CelestialBody {
 /** Phase 6A: abstract off-world colony tiers (no per-citizen AI on the Moon — 60 FPS!). */
 export type ColonyTier = 'outpost' | 'dome' | 'base';
 
-export type ColonyBuildingType = 'landing_pad' | 'he3_extractor' | 'pressure_dome' | 'lunar_observatory';
+export type ColonyBuildingType =
+  | 'landing_pad'
+  | 'he3_extractor'
+  | 'pressure_dome'
+  | 'lunar_observatory'
+  // Phase 6B
+  | 'fusion_reactor'
+  | 'xeno_lab';
 
 export interface OffworldColony {
   id: number;
@@ -875,7 +898,7 @@ export interface OffworldColony {
 
 export type ShipMissionKind = 'expedition' | 'colony_ship' | 'freighter';
 export type ShipMissionStatus = 'en_route' | 'arrived' | 'failed';
-export type PropulsionTier = 'chemical';
+export type PropulsionTier = 'chemical' | 'fusion';
 
 export interface ShipMission {
   id: number;
@@ -893,9 +916,32 @@ export interface ShipMission {
   arrivalYear: number;
   cargo: GoodsStock;
   crew: number;
-  propulsion: PropulsionTier;
+  /** Phase 6B: chemical H₂ rocket or Helium-3 fusion drive (legacy saves default to 'chemical') */
+  drive: PropulsionTier;
   /** Short outcome note for the mission log (failure reason, delivery summary) */
   note: string;
+}
+
+/** Phase 6B: alien technology fragments recovered from Xeno-Ruins. */
+export type AlienTechFragmentId = 'xeno_propulsion' | 'xeno_shields' | 'xeno_terraforming' | 'xeno_cognition';
+
+/** Phase 6B: an ancient alien ruin on an exoplanet, excavated by nearby colonies. */
+export interface XenoSite {
+  id: number;
+  bodyId: CelestialBodyId;
+  tileId: number;
+  name: string;
+  lore: string;
+  techFragment: AlienTechFragmentId;
+  /** Furthest dig progress of any civ (display) */
+  excavationProgress: number; // 0..100
+  hazardLevel: number; // 0..1
+  /** First civ to fully excavate the ruin */
+  excavatedByCivId: number | null;
+  /** Each civ digs on its own: dig progress per civ id (0..100) */
+  progressByCivId: Record<number, number>;
+  /** Civs that recovered this ruin's fragment (every civ can recover it once) */
+  recoveredByCivIds: number[];
 }
 
 export interface WorldState {
@@ -956,6 +1002,8 @@ export interface WorldState {
   /** Phase 6A: abstract off-world colonies & rocket missions */
   colonies: OffworldColony[];
   missions: ShipMission[];
+  /** Phase 6B: Xeno-Ruins on exoplanets */
+  xenoSites: XenoSite[];
   /** Dirty tile IDs for incremental 3D planet mesh updates */
   dirtyTiles: Set<number>;
   allTilesDirty: boolean;

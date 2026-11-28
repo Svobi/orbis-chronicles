@@ -4,10 +4,12 @@ import { GOOD_BY_ID, MASTERY_BY_ID, addGood, getGood, getMasteryEfficiency } fro
 import { advanceMastery, syncLegacyStockpile } from './production';
 import { SeededRng } from './rng';
 import {
+  CelestialBodyId,
   Civilization,
   GoodId,
   GoodsStock,
   OffworldColony,
+  PropulsionTier,
   Settlement,
   ShipMission,
   ShipMissionKind,
@@ -18,7 +20,7 @@ import {
 const MAX_FINISHED_MISSIONS = 24;
 
 export const MISSION_KIND_META: Record<ShipMissionKind, { label: string; icon: string; crew: number }> = {
-  expedition: { label: 'Mond-Expedition', icon: '🧑‍🚀', crew: 4 },
+  expedition: { label: 'Expedition', icon: '🧑‍🚀', crew: 4 },
   colony_ship: { label: 'Kolonieschiff', icon: '🛸', crew: 6 },
   freighter: { label: 'Frachter', icon: '📦', crew: 0 },
 };
@@ -29,22 +31,65 @@ export function getYearFraction(state: WorldState): number {
   return state.year + state.yearProgress;
 }
 
-/**
- * Chemical / H₂ rocket travel time Home ↔ Moon: 0.2–0.4 game years (faster with space artifacts).
- * Reisezeit = distanz / antrieb × 1/astroEffizienz — early flights are slower.
- */
-export function computeTravelYears(civ: Civilization, spaceSpeedMult = 1): number {
-  const eff = getMasteryEfficiency(civ.mastery.astro_craft ?? 0);
-  const base = Math.min(0.4, Math.max(0.2, 0.3 / Math.max(0.75, eff)));
-  return Number(Math.max(0.1, base / Math.max(1, spaceSpeedMult)).toFixed(3));
+/** Chemical base travel time Home ↔ Moon in game years. */
+export const MOON_ROUTE_YEARS = 0.3;
+/** The Helium-3 fusion drive cuts every flight by ~60 %. */
+export const FUSION_TRAVEL_FACTOR = 0.4;
+
+export const DRIVE_META: Record<PropulsionTier, { label: string; icon: string }> = {
+  chemical: { label: 'Chemisch', icon: '🚀' },
+  fusion: { label: 'Fusion', icon: '⚛️' },
+};
+
+/** System position (AU) of a body: moons sit at their parent planet. */
+function systemRadiusAU(state: WorldState, bodyId: CelestialBodyId): number {
+  const body = state.celestialBodies.find((b) => b.id === bodyId);
+  if (!body) return 1;
+  if (body.orbit.parentId) return systemRadiusAU(state, body.orbit.parentId);
+  return body.orbit.radiusAU;
 }
 
-/** 18 % launch failure at 0 % Raumfahrt, fading to 9 % near 24 %, zero from 25 % (Hitzeschutz halves it). */
-export function getLaunchFailureChance(civ: Civilization): number {
+/**
+ * Chemical base travel time of a route: 0.3 years Home ↔ Moon, interplanetary hops
+ * 0.9 years + 1.6 years per AU of orbital distance (Ares-IV ≈ 1.7, Kryos-II ≈ 3.8).
+ */
+export function getRouteBaseYears(state: WorldState, fromBodyId: CelestialBodyId, toBodyId: CelestialBodyId): number {
+  const isLocal = (id: CelestialBodyId) => id === 'home' || id === 'moon';
+  if (isLocal(fromBodyId) && isLocal(toBodyId)) return MOON_ROUTE_YEARS;
+  return Number((0.9 + Math.abs(systemRadiusAU(state, fromBodyId) - systemRadiusAU(state, toBodyId)) * 1.6).toFixed(3));
+}
+
+/**
+ * Travel time = route / drive × 1/astroEfficiency (±⅓ around the route base) — early flights are slower.
+ * Home ↔ Moon by chemical rocket: 0.2–0.4 game years. Fusion drive: ~60 % shorter. Space artifacts speed up.
+ */
+export function computeTravelYears(
+  civ: Civilization,
+  spaceSpeedMult = 1,
+  drive: PropulsionTier = 'chemical',
+  routeYears = MOON_ROUTE_YEARS,
+): number {
+  const eff = getMasteryEfficiency(civ.mastery.astro_craft ?? 0);
+  const base = Math.min(routeYears * (4 / 3), Math.max(routeYears * (2 / 3), routeYears / Math.max(0.75, eff)));
+  const driven = drive === 'fusion' ? base * FUSION_TRAVEL_FACTOR : base;
+  return Number(Math.max(0.1, driven / Math.max(1, spaceSpeedMult)).toFixed(3));
+}
+
+/**
+ * 18 % launch failure at 0 % Raumfahrt, fading to 9 % near 24 %, zero from 25 % (Hitzeschutz halves it).
+ * Chemical deep-space flights add 6 % risk; the fusion drive cuts all risk to a quarter.
+ */
+export function getLaunchFailureChance(civ: Civilization, drive: PropulsionTier = 'chemical', interplanetary = false): number {
   const skill = civ.mastery.astro_craft ?? 0;
-  if (skill >= 25) return 0;
   const heatShield = civ.mastery.ceramic_craft >= 85 ? 0.5 : 1;
-  return 0.18 * (1 - (skill / 25) * 0.5) * heatShield;
+  let chance = skill >= 25 ? 0 : 0.18 * (1 - (skill / 25) * 0.5) * heatShield;
+  if (interplanetary && drive === 'chemical') chance += 0.06;
+  return drive === 'fusion' ? chance * 0.25 : chance;
+}
+
+/** Fusion drive: Raumfahrt ≥ 55 % and at least one Fusionszelle at the launch site. */
+export function canUseFusionDrive(civ: Civilization, settlement: Settlement): boolean {
+  return (civ.mastery.astro_craft ?? 0) >= 55 && getGood(settlement.goods, 'fusion_cell') >= 1;
 }
 
 const FUEL_NEED: Record<ShipMissionKind, number> = { expedition: 3, colony_ship: 4, freighter: 3 };
@@ -125,15 +170,20 @@ export function launchMission(
   rng: SeededRng,
   hooks: SpaceHooks,
   targetColony: OffworldColony | null = null,
+  toBodyId: CelestialBodyId = 'moon',
 ): ShipMission | null {
   if (!canAffordLaunch(from, kind)) return null;
+  const targetBodyId = targetColony?.bodyId ?? toBodyId;
+  const drive: PropulsionTier = canUseFusionDrive(civ, from) ? 'fusion' : 'chemical';
   payLaunch(from, kind);
+  if (drive === 'fusion') addGood(from.goods, 'fusion_cell', -1);
   const cargo = packCargo(from, kind, targetColony);
   syncLegacyStockpile(from);
 
   const now = getYearFraction(state);
   const flights = state.missions.filter((m) => m.civId === civ.id).length;
-  const failChance = getLaunchFailureChance(civ);
+  const routeYears = getRouteBaseYears(state, 'home', targetBodyId);
+  const failChance = getLaunchFailureChance(civ, drive, routeYears > MOON_ROUTE_YEARS);
   const skillBefore = Math.round(civ.mastery.astro_craft);
   const meta = MISSION_KIND_META[kind];
   const mission: ShipMission = {
@@ -143,14 +193,16 @@ export function launchMission(
     status: 'en_route',
     name: `${SHIP_NAMES[(civ.id + flights) % SHIP_NAMES.length]} ${flights + 1}`,
     fromBodyId: 'home',
-    toBodyId: targetColony?.bodyId ?? 'moon',
+    toBodyId: targetBodyId,
     fromSettlementId: from.id,
     targetColonyId: targetColony?.id ?? null,
     launchYear: Number(now.toFixed(3)),
-    arrivalYear: Number((now + computeTravelYears(civ, getArtifactBonusesForCiv(state, civ).spaceProgressMult)).toFixed(3)),
+    arrivalYear: Number(
+      (now + computeTravelYears(civ, getArtifactBonusesForCiv(state, civ).spaceProgressMult, drive, routeYears)).toFixed(3),
+    ),
     cargo,
     crew: meta.crew,
-    propulsion: 'chemical',
+    drive,
     note: '',
   };
   const homeTile = state.tiles[from.tileId] ?? null;
@@ -171,7 +223,9 @@ export function launchMission(
   }
 
   const eta = (mission.arrivalYear - mission.launchYear).toFixed(2);
-  const msg = `🚀 ${civ.name} startet ${meta.label} „${mission.name}“ von ${from.name} zum Mond (Ankunft in ~${eta} Jahren, Fracht: ${formatCargo(cargo)})`;
+  const target = state.celestialBodies.find((b) => b.id === targetBodyId);
+  const targetLabel = targetBodyId === 'moon' ? 'zum Mond' : `nach ${target?.name ?? targetBodyId}`;
+  const msg = `${DRIVE_META[drive].icon} ${civ.name} startet ${meta.label} „${mission.name}“ von ${from.name} ${targetLabel} (${DRIVE_META[drive].label}-Antrieb, Ankunft in ~${eta} Jahren, Fracht: ${formatCargo(cargo)})`;
   pushSpaceMemory(from.chronicle, { year: state.year, icon: '🚀', text: `Start der „${mission.name}“ (${meta.label}).` });
   hooks.onTicker('🚀', msg, homeTile, { civId: civ.id, settlementId: from.id });
   if (flights === 0) {
@@ -182,26 +236,34 @@ export function launchMission(
   return mission;
 }
 
-/** Sends harvested Helium-3 & surplus Mond-Titan from a colony back to the home capital. */
+/** Off-world goods hauled home on return flights: (good, max per flight, amount the colony keeps). */
+function getReturnHaul(colony: OffworldColony): { good: GoodId; max: number; keep: number }[] {
+  return [
+    { good: 'helium3', max: 12, keep: colony.buildings.includes('fusion_reactor') ? 2 : 0 },
+    { good: 'lunar_titanium', max: 8, keep: getTitaniumReserve(colony) },
+    { good: 'dark_crystal', max: 6, keep: 0 },
+    { good: 'alien_alloy', max: 4, keep: 0 },
+  ];
+}
+
+/** Sends harvested Helium-3, surplus Mond-Titan, Dunkle Kristalle & Alien-Legierung back to the home capital. */
 export function launchReturnFreighter(
   state: WorldState,
   civ: Civilization,
   colony: OffworldColony,
   homeSettlementId: number | null,
   hooks: SpaceHooks,
+  drive: PropulsionTier = 'chemical',
 ): ShipMission | null {
-  const he3 = Math.min(12, Math.floor(getGood(colony.goods, 'helium3')));
-  const ti = Math.min(8, Math.floor(getGood(colony.goods, 'lunar_titanium') - getTitaniumReserve(colony)));
-  if (he3 < 1 && ti < 1) return null;
   const cargo: GoodsStock = {};
-  if (he3 >= 1) {
-    cargo.helium3 = he3;
-    addGood(colony.goods, 'helium3', -he3);
+  for (const h of getReturnHaul(colony)) {
+    const amt = Math.min(h.max, Math.floor(getGood(colony.goods, h.good) - h.keep));
+    if (amt >= 1) {
+      cargo[h.good] = amt;
+      addGood(colony.goods, h.good, -amt);
+    }
   }
-  if (ti >= 1) {
-    cargo.lunar_titanium = ti;
-    addGood(colony.goods, 'lunar_titanium', -ti);
-  }
+  if (Object.keys(cargo).length === 0) return null;
   const now = getYearFraction(state);
   const flights = state.missions.filter((m) => m.civId === civ.id).length;
   const mission: ShipMission = {
@@ -215,14 +277,81 @@ export function launchReturnFreighter(
     fromSettlementId: homeSettlementId,
     targetColonyId: colony.id,
     launchYear: Number(now.toFixed(3)),
-    arrivalYear: Number((now + computeTravelYears(civ, getArtifactBonusesForCiv(state, civ).spaceProgressMult)).toFixed(3)),
+    arrivalYear: Number(
+      (
+        now +
+        computeTravelYears(
+          civ,
+          getArtifactBonusesForCiv(state, civ).spaceProgressMult,
+          drive,
+          getRouteBaseYears(state, colony.bodyId, 'home'),
+        )
+      ).toFixed(3),
+    ),
     cargo,
     crew: 0,
-    propulsion: 'chemical',
+    drive,
     note: '',
   };
   pushSpaceMemory(colony.chronicle, { year: state.year, icon: '📦', text: `Frachter heimwärts: ${formatCargo(cargo)}` }, 24);
   hooks.onTicker('📦', `${colony.name} schickt einen Frachter mit ${formatCargo(cargo)} heim zu ${civ.name}!`, null, { civId: civ.id });
+  addMission(state, mission);
+  return mission;
+}
+
+/**
+ * Water-rich colonies (e.g. on Kryos-II) ship drinking water & melted ice to a needy sister colony.
+ * Returns null when the source cannot spare at least 6 water.
+ */
+export function launchColonySupplyFreighter(
+  state: WorldState,
+  civ: Civilization,
+  source: OffworldColony,
+  target: OffworldColony,
+  hooks: SpaceHooks,
+): ShipMission | null {
+  const reserve = Math.ceil(source.population * 1.5);
+  const ice = Math.max(0, Math.floor(getGood(source.goods, 'water_ice')));
+  const water = Math.min(24, Math.floor(getGood(source.goods, 'water') + ice * 2 - reserve));
+  if (water < 6) return null;
+  // Melt only as much ice (1 → 2 water) as the shipment needs beyond the liquid stock
+  const meltIce = Math.min(ice, Math.max(0, Math.ceil((water + reserve - getGood(source.goods, 'water')) / 2)));
+  addGood(source.goods, 'water_ice', -meltIce);
+  addGood(source.goods, 'water', meltIce * 2 - water);
+  const drive: PropulsionTier = civ.mastery.astro_craft >= 55 ? 'fusion' : 'chemical';
+  const now = getYearFraction(state);
+  const flights = state.missions.filter((m) => m.civId === civ.id).length;
+  const mission: ShipMission = {
+    id: hooks.nextId(),
+    civId: civ.id,
+    kind: 'freighter',
+    status: 'en_route',
+    name: `${SHIP_NAMES[(civ.id + flights) % SHIP_NAMES.length]} ${flights + 1} (Eisfrachter)`,
+    fromBodyId: source.bodyId,
+    toBodyId: target.bodyId,
+    fromSettlementId: null,
+    targetColonyId: target.id,
+    launchYear: Number(now.toFixed(3)),
+    arrivalYear: Number(
+      (
+        now +
+        computeTravelYears(
+          civ,
+          getArtifactBonusesForCiv(state, civ).spaceProgressMult,
+          drive,
+          getRouteBaseYears(state, source.bodyId, target.bodyId),
+        )
+      ).toFixed(3),
+    ),
+    cargo: { water },
+    crew: 0,
+    drive,
+    note: '',
+  };
+  pushSpaceMemory(source.chronicle, { year: state.year, icon: '🧊', text: `Eisfrachter mit ${water}× 💧 an ${target.name} entsandt.` }, 24);
+  hooks.onTicker('🧊', `${source.name} schickt einen Eisfrachter mit ${water}× 💧 zur durstigen Kolonie ${target.name}!`, null, {
+    civId: civ.id,
+  });
   addMission(state, mission);
   return mission;
 }
@@ -266,7 +395,7 @@ function resolveArrival(state: WorldState, mission: ShipMission, hooks: SpaceHoo
       hooks.onWorldPoints(15);
       hooks.onSoundCue('milestone');
     } else {
-      hooks.onTicker('📦', `Mond-Frachter landet in ${st.name}: ${formatCargo(mission.cargo)}`, homeTile, {
+      hooks.onTicker('📦', `Frachter aus dem All landet in ${st.name}: ${formatCargo(mission.cargo)}`, homeTile, {
         civId: civ.id,
         settlementId: st.id,
       });
@@ -302,9 +431,9 @@ function resolveArrival(state: WorldState, mission: ShipMission, hooks: SpaceHoo
   }
   advanceMastery(state, civ, 'astro_craft', 0.6, null, hooks);
 
-  // Freighters reload lunar goods and fly straight back home
+  // Freighters reload off-world goods and fly straight back home
   if (colony && mission.kind === 'freighter') {
-    launchReturnFreighter(state, civ, colony, mission.fromSettlementId, hooks);
+    launchReturnFreighter(state, civ, colony, mission.fromSettlementId, hooks, mission.drive ?? 'chemical');
   }
 }
 

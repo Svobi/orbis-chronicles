@@ -30,7 +30,7 @@ import {
   getCivPrayerRadiusTiles,
   pickEpochCardWithReason,
 } from './cards';
-import { generateExoplanetTiles, generateInitialCelestialBodies } from './celestial';
+import { generateInitialCelestialBodies, materializeTiles } from './celestial';
 import {
   CREATION_POWER_BY_ID,
   getCreationPowerCooldownRemaining,
@@ -87,6 +87,7 @@ import {
 } from './production';
 import { SeededRng, hashStringToSeed } from './rng';
 import { stepSpaceAIYearly } from './spaceAI';
+import { seedXenoSites, stepXenoSitesYearly } from './xeno';
 import {
   ArtifactId,
   CelestialBody,
@@ -200,6 +201,7 @@ export class WorldEngine {
     subdivisions: number,
   ): WorldState {
     const { tiles, clouds } = generatePlanetTiles(seed, planetType, subdivisions);
+    const celestialBodies = generateInitialCelestialBodies(seed, planetName);
     const state: WorldState = {
       planetName,
       planetType,
@@ -252,9 +254,10 @@ export class WorldEngine {
         },
       ],
       activeBodyId: 'home',
-      celestialBodies: generateInitialCelestialBodies(seed, planetName),
+      celestialBodies,
       colonies: [],
       missions: [],
+      xenoSites: seedXenoSites(seed, celestialBodies),
       dirtyTiles: new Set<number>(),
       allTilesDirty: true,
     };
@@ -961,6 +964,7 @@ export class WorldEngine {
     stepSpaceAIYearly(s, this.rng, hooks);
     stepMissionsYearly(s, hooks);
     stepColoniesYearly(s, this.rng, hooks);
+    stepXenoSitesYearly(s, this.rng, hooks);
   }
 
   /** True if this unique artifact is already in the vault, deployed on the world, or permanently sold. */
@@ -2446,6 +2450,7 @@ export class WorldEngine {
       creationCooldowns: savedWorld.creationCooldowns ?? {},
       colonies: savedWorld.colonies ?? [],
       missions: savedWorld.missions ?? [],
+      xenoSites: savedWorld.xenoSites ?? [],
       dirtyTiles: new Set<number>(),
       allTilesDirty: true,
     };
@@ -2642,11 +2647,7 @@ export class WorldEngine {
     }
     body.discovered = true;
     if (body.id !== 'home' && body.tiles.length === 0) {
-      body.tiles = generateExoplanetTiles(
-        this.state.seed ^ hashStringToSeed(body.id),
-        body.kind,
-        body.subdivisions,
-      );
+      body.tiles = materializeTiles(body, this.state.seed);
     }
     const msg = `${body.icon} Neue Welt entdeckt: ${body.name}! Sie kann jetzt im Himmelskörper-Wechsler besucht werden.`;
     pushMemory(this.state.chronicle, { year: this.state.year, icon: body.icon, text: msg });

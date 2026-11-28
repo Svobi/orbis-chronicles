@@ -25,6 +25,10 @@ const BIOME_COLORS: Record<Biome, number> = {
   lunar_regolith: 0xbec6d2,
   lunar_maria: 0x667080,
   lunar_crater: 0x8e98a8,
+  // Phase 6B exoplanet palettes
+  ares_rust: 0xb5532e,
+  pyros_basalt: 0x3a2a2c,
+  kryos_ice: 0xcfe6f5,
 };
 
 const COLOR_SNOW = new THREE.Color(0xeff7ff);
@@ -52,6 +56,8 @@ const COLOR_FRESHWATER_SPRING = new THREE.Color(0x2dd4bf);
 const COLOR_OIL_POOL = new THREE.Color(0x1e1b2e);
 const COLOR_HELIUM3_GLOW = new THREE.Color(0x22d3ee);
 const COLOR_LUNAR_TITANIUM = new THREE.Color(0xa5b4fc);
+const COLOR_WATER_ICE = new THREE.Color(0xe0f2fe);
+const COLOR_DARK_CRYSTAL = new THREE.Color(0x4f46e5);
 /** Where the distant Startplanet hangs in the Moon's sky (Earthrise) */
 const HOMEWORLD_SKY_POS = new THREE.Vector3(-34, 17, -42);
 const HOMEWORLD_SKY_RADIUS = 4.2;
@@ -85,6 +91,9 @@ const RESOURCE_OVERLAY_COLORS: Record<Exclude<ResourceType, 'none'>, number> = {
   starmetal: 0xe879f9,
   helium3: 0x22d3ee,
   lunar_titanium: 0xa5b4fc,
+  water_ice: 0xbae6fd,
+  dark_crystal: 0x6366f1,
+  xeno_relic: 0x34d399,
 };
 
 interface CloudRig {
@@ -1034,6 +1043,10 @@ export class PlanetMeshController {
               out.lerp(COLOR_HELIUM3_GLOW, 0.22);
             } else if (tile.resource === 'lunar_titanium') {
               out.lerp(COLOR_LUNAR_TITANIUM, 0.3);
+            } else if (tile.resource === 'water_ice') {
+              out.lerp(COLOR_WATER_ICE, 0.45);
+            } else if (tile.resource === 'dark_crystal') {
+              out.lerp(COLOR_DARK_CRYSTAL, 0.32);
             }
           }
         } else if (tile.landmark === 'freshwater_lake') {
