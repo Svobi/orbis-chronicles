@@ -470,9 +470,38 @@ const DEPOSIT_MAX_CAPACITY: Record<Exclude<ResourceType, 'none'>, number> = {
   exotic_matter: 300,
 };
 
-export function getDepositMaxCapacity(resource: ResourceType): number {
+export interface DepositRarityMeta {
+  tier: number; // 0..5
+  id: 'common' | 'uncommon' | 'rare_blue' | 'rare_gold' | 'epic' | 'legendary';
+  label: string;
+  icon: string;
+  colorHex: string;
+  cardsRequired: number; // cards needed to upgrade FROM previous tier TO this tier (0, 1, 2, 4, 8, 16)
+  yieldMult: number;     // 1.0, 1.6, 2.4, 3.6, 5.5, 8.5
+  capMult: number;       // 1.0, 1.35, 1.75, 2.3, 3.0, 4.0
+}
+
+export const DEPOSIT_RARITY_TIERS: DepositRarityMeta[] = [
+  { tier: 0, id: 'common', label: 'Gewöhnlich', icon: '⚪', colorHex: '#94a3b8', cardsRequired: 0, yieldMult: 1.0, capMult: 1.0 },
+  { tier: 1, id: 'uncommon', label: 'Selten', icon: '🟢', colorHex: '#22c55e', cardsRequired: 1, yieldMult: 1.6, capMult: 1.35 },
+  { tier: 2, id: 'rare_blue', label: 'Rar (Blau)', icon: '🔵', colorHex: '#38bdf8', cardsRequired: 2, yieldMult: 2.4, capMult: 1.75 },
+  { tier: 3, id: 'rare_gold', label: 'Edel (Gelb)', icon: '🟡', colorHex: '#facc15', cardsRequired: 4, yieldMult: 3.6, capMult: 2.3 },
+  { tier: 4, id: 'epic', label: 'Episch (Lila)', icon: '🟣', colorHex: '#c084fc', cardsRequired: 8, yieldMult: 5.5, capMult: 3.0 },
+  { tier: 5, id: 'legendary', label: 'Legendär', icon: '🟠', colorHex: '#f97316', cardsRequired: 16, yieldMult: 8.5, capMult: 4.0 },
+];
+
+export const MAX_DEPOSIT_RARITY = 5;
+
+export function getDepositRarityMeta(tier = 0): DepositRarityMeta {
+  const idx = Math.max(0, Math.min(MAX_DEPOSIT_RARITY, Math.floor(tier)));
+  return DEPOSIT_RARITY_TIERS[idx] ?? DEPOSIT_RARITY_TIERS[0];
+}
+
+export function getDepositMaxCapacity(resource: ResourceType, rarity = 0): number {
   if (resource === 'none') return 0;
-  return DEPOSIT_MAX_CAPACITY[resource] ?? 60;
+  const base = DEPOSIT_MAX_CAPACITY[resource] ?? 60;
+  if (rarity <= 0) return base;
+  return Math.round(base * getDepositRarityMeta(rarity).capMult);
 }
 
 export interface DepositHarvestDef {

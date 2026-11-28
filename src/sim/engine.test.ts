@@ -179,12 +179,12 @@ describe('WorldEngine Phase 1 Simulation', () => {
 });
 
 describe('Fate Card Hand (Epoch-Based Discovery)', () => {
-  it('starts with only the free First Civ card, a 6-card hand limit and no annual draft', () => {
+  it('starts with only the free First Civ card, an 8-card hand limit and no annual draft', () => {
     const rng = new SeededRng(2026);
     const deck = createInitialDeck(rng);
     expect(deck.hand.length).toBe(1);
     expect(deck.hand[0].defId).toBe('card_first_civ');
-    expect(deck.maxHandSize).toBe(6);
+    expect(deck.maxHandSize).toBe(8);
 
     const played = consumeHandCard(deck, deck.hand[0].uid);
     expect(played.hand.length).toBe(0);

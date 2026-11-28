@@ -96,6 +96,19 @@ const RESOURCE_OVERLAY_COLORS: Record<Exclude<ResourceType, 'none'>, number> = {
   exotic_matter: 0xd946ef,
 };
 
+const DEPOSIT_RARITY_COLORS: readonly number[] = [
+  0xffffff,
+  0x22c55e, // Stufe 1: Selten (Grün)
+  0x38bdf8, // Stufe 2: Blau
+  0xfacc15, // Stufe 3: Gelb
+  0xc084fc, // Stufe 4: Lila
+  0xf97316, // Stufe 5: Legendär (Orange)
+];
+
+function getTileDepositRarity(tile: Tile): number {
+  return Math.max(0, Math.min(5, (tile as { depositRarity?: number }).depositRarity ?? 0));
+}
+
 interface CloudRig {
   group: THREE.Group;
   material: THREE.MeshLambertMaterial;
@@ -1073,7 +1086,17 @@ export class PlanetMeshController {
 
       case 'resources': {
         if (tile.resource !== 'none') {
-          out.setHex(tile.resourceAmount > 0 ? RESOURCE_OVERLAY_COLORS[tile.resource] : 0x475569);
+          if (tile.resourceAmount > 0) {
+            out.setHex(RESOURCE_OVERLAY_COLORS[tile.resource]);
+            const rarity = getTileDepositRarity(tile);
+            if (rarity >= 1) {
+              // Blend upgraded deposits cleanly (0.35–0.55) toward their rarity color
+              const blend = 0.35 + ((rarity - 1) / 4) * 0.2;
+              out.lerp(this.tmpColorB.setHex(DEPOSIT_RARITY_COLORS[rarity]), blend);
+            }
+          } else {
+            out.setHex(0x475569);
+          }
         } else {
           out.setHex(tile.isWater ? 0x0f172a : 0x1e293b);
         }

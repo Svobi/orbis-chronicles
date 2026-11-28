@@ -27,6 +27,7 @@ import {
   FATE_CARD_POOL,
   gainCardDiscovery,
   getActionTargetScope,
+  getCardIdForResource,
   getCivPrayerRadiusTiles,
   pickEpochCardWithReason,
 } from './cards';
@@ -44,11 +45,13 @@ import { SpaceHooks, applyScanProgress, pushSpaceMemory, stepColoniesYearly } fr
 import { ACTION_BY_ID, EPOCH_NAMES, MAX_EPOCH, PICKUP_META, RESOURCE_LABELS } from './data/catalog';
 import {
   GOOD_BY_ID,
+  MAX_DEPOSIT_RARITY,
   addGood,
   createInitialMastery,
   createStarterGoods,
   getDepositCategory,
   getDepositMaxCapacity,
+  getDepositRarityMeta,
   getGood,
   getMasteryCapForEpoch,
   getTotalFood,
@@ -103,6 +106,7 @@ import { stepSpaceAIYearly } from './spaceAI';
 import { applyTerraformingBiomes, isTerraformableExoplanet, stepTerraformingYearly } from './terraform';
 import { seedXenoSites, stepXenoSitesYearly } from './xeno';
 import {
+  ActionResult,
   ArtifactId,
   CelestialBody,
   CelestialBodyId,
@@ -172,7 +176,14 @@ const PRAYER_RECYCLED_DEVOTION = 6;
 export class WorldEngine {
   public state: WorldState;
   public onSoundCue?: (cue: SoundCue) => void;
-  public onCardSacrificed?: (cardDefId: string, civ: Civilization, blessed: boolean, reason?: string) => void;
+  public onCardSacrificed?: (
+    cardDefId: string,
+    civ: Civilization,
+    blessed: boolean,
+    reason?: string,
+    settlementId?: number,
+    settlementName?: string,
+  ) => void;
   public onCardBlessed?: (civ: Civilization) => void;
   public onArtifactFound?: (meta: ArtifactMeta, civ: Civilization) => void;
 
@@ -588,10 +599,16 @@ export class WorldEngine {
     syncArtifactPositions(s);
   }
 
-  /** Picks the Epoch card a civilization discovers, weighted by its shortages & work focus. */
-  private discoverEpochCard(civ: Civilization): { card: FateCardDef; reason?: string } {
+  /** Picks the Epoch card a civilization discovers, weighted by its shortages & work focus, and identifies the requesting settlement. */
+  private discoverEpochCard(civ: Civilization): {
+    card: FateCardDef;
+    reason?: string;
+    settlementId?: number;
+    settlementName?: string;
+  } {
     const s = this.state;
     const own = s.settlements.filter((st) => st.civId === civ.id);
+    const cap = own.find((st) => st.isCapital) ?? own[0];
     const masteryEntries = Object.entries(civ.mastery) as [MasteryDomainId, number][];
     const top = masteryEntries.reduce<[MasteryDomainId, number] | null>((best, e) => (best && best[1] >= e[1] ? best : e), null);
     const oreStock = { copper: 0, metal: 0, quartz: 0 };
@@ -600,7 +617,7 @@ export class WorldEngine {
       oreStock.metal += getGood(st.goods, 'metal');
       oreStock.quartz += getGood(st.goods, 'quartz');
     }
-    return pickEpochCardWithReason(this.rng, {
+    const picked = pickEpochCardWithReason(this.rng, {
       epoch: civ.epoch,
       oreStock,
       shortages: own.flatMap((st) => st.shortages),
@@ -612,6 +629,48 @@ export class WorldEngine {
         return space.used / space.capacity >= 0.72;
       }),
     });
+    const reqSettlement = this.pickRequestingSettlement(own, cap, picked.card, picked.reason);
+    return {
+      ...picked,
+      settlementId: reqSettlement?.id,
+      settlementName: reqSettlement?.name,
+    };
+  }
+
+  private pickRequestingSettlement(
+    own: Settlement[],
+    cap: Settlement | undefined,
+    card: FateCardDef,
+    reason?: string,
+  ): Settlement | undefined {
+    if (own.length === 0) return undefined;
+    if (card.id === 'card_expand_city') {
+      return [...own].sort((a, b) => {
+        const sa = getSettlementSpaceUsage(this.state, a);
+        const sb = getSettlementSpaceUsage(this.state, b);
+        return sb.used / sb.capacity - sa.used / sa.capacity;
+      })[0];
+    }
+    if (reason) {
+      const shortageTags = ['💧', '🍞', '🧂', '🪵', '🧥', '🌿'];
+      const matchedTag = shortageTags.find((tag) => reason.startsWith(tag));
+      if (matchedTag) {
+        const affected = own
+          .filter((st) => st.shortages.some((x) => x.startsWith(matchedTag)))
+          .sort((a, b) => b.shortages.length - a.shortages.length || a.happiness - b.happiness);
+        if (affected.length > 0) return affected[0];
+      }
+      const oreByCard: Record<string, 'copper' | 'metal' | 'quartz'> = {
+        card_copper: 'copper',
+        card_iron: 'metal',
+        card_quartz: 'quartz',
+      };
+      const oreGood = oreByCard[card.id];
+      if (oreGood) {
+        return [...own].sort((a, b) => getGood(a.goods, oreGood) - getGood(b.goods, oreGood))[0];
+      }
+    }
+    return cap ?? own[0];
   }
 
   private onNewYear(): void {
@@ -738,10 +797,19 @@ export class WorldEngine {
       }
       if (civ.cardDiscoveryProgress >= 100 && civ.heldCardIds.length < MAX_HELD_CARDS && cap && capTile) {
         civ.cardDiscoveryProgress -= 100;
-        const { card, reason } = this.discoverEpochCard(civ);
+        const { card, reason, settlementId, settlementName } = this.discoverEpochCard(civ);
         civ.heldCardIds.push(card.id);
         if (reason) civ.heldCardReasons = { ...civ.heldCardReasons, [card.id]: reason };
+        if (settlementId !== undefined && settlementName) {
+          civ.heldCardSettlements = {
+            ...civ.heldCardSettlements,
+            [card.id]: { id: settlementId, name: settlementName },
+          };
+        }
         civ.heldCardYears = 0;
+        const reqTile =
+          (settlementId !== undefined ? s.tiles[s.settlements.find((st) => st.id === settlementId)?.tileId ?? -1] : undefined) ??
+          capTile;
         const isVision = !card.isUniqueArtifact && card.epoch > civ.epoch;
         const msg = card.isUniqueArtifact
           ? `✨ Jahrhundert-Fund! ${civ.name} entdeckt das Unikat ${card.icon} ${card.label}!`
@@ -750,7 +818,7 @@ export class WorldEngine {
             : `🃏 ${civ.name} entdeckt eine Epoche-${card.epoch}-Karte: ${card.icon} ${card.label}!`;
         pushMemory(s.chronicle, { year: s.year, icon: '🃏', text: msg }, 50);
         pushMemory(cap.chronicle, { year: s.year, icon: '🃏', text: `Karte entdeckt: ${card.icon} ${card.label}.` });
-        this.pushTicker('🃏', msg, capTile.center, { civId: civ.id, settlementId: cap.id });
+        this.pushTicker('🃏', msg, reqTile.center, { civId: civ.id, settlementId: settlementId ?? cap.id });
       }
 
       // 2. Sacrifice held cards to the player: devotion >= 75 always, 60..74 with 55% chance, else hoard
@@ -763,6 +831,9 @@ export class WorldEngine {
           const sacrificedId = civ.heldCardIds.shift()!;
           const card = FATE_CARD_BY_ID.get(sacrificedId);
           const reason = this.takeHeldCardReason(civ, sacrificedId);
+          const reqSettlement = this.takeHeldCardSettlement(civ, sacrificedId);
+          const targetSettlement = (reqSettlement && s.settlements.find((st) => st.id === reqSettlement.id)) ?? cap;
+          const targetTile = s.tiles[targetSettlement.tileId] ?? capTile;
           civ.heldCardYears = 0;
           civ.sacrificesCount += 1;
           s.worldPoints += 8;
@@ -771,7 +842,7 @@ export class WorldEngine {
             const blessed = civ.devotion >= 85 && this.rng.chance(0.4);
             const msg = `${civ.name} opfert dir voller Hingabe ${card.icon} „${card.label}“${blessed ? ' ✨ Geweiht (−50 % ⚡)' : ''} (+8 ⚡)!${reason ? ` ${reason}.` : ''}`;
             pushMemory(s.chronicle, { year: s.year, icon: '✨', text: msg }, 50);
-            pushMemory(cap.chronicle, {
+            pushMemory(targetSettlement.chronicle, {
               year: s.year,
               icon: '✨',
               text: `Feierliches Opfer an den Weltgeist: ${card.label}.`,
@@ -784,10 +855,17 @@ export class WorldEngine {
                 text: `Nahm am feierlichen Karten-Opfer für den Weltgeist teil.`,
               });
             }
-            this.emitEffect('sacrifice', capTile.center, '#fbbf24', 2.4);
-            this.pushTicker('✨', msg, capTile.center, { civId: civ.id, settlementId: cap.id });
+            this.emitEffect('sacrifice', targetTile.center, '#fbbf24', 2.4);
+            this.pushTicker('✨', msg, targetTile.center, { civId: civ.id, settlementId: targetSettlement.id });
             this.onSoundCue?.('sacrifice');
-            this.onCardSacrificed?.(card.id, civ, blessed, reason);
+            this.onCardSacrificed?.(
+              card.id,
+              civ,
+              blessed,
+              reason,
+              reqSettlement?.id ?? targetSettlement.id,
+              reqSettlement?.name ?? targetSettlement.name,
+            );
           }
         } else {
           civ.heldCardYears += 1;
@@ -796,6 +874,7 @@ export class WorldEngine {
             const consumedId = civ.heldCardIds.shift()!;
             const card = FATE_CARD_BY_ID.get(consumedId);
             this.takeHeldCardReason(civ, consumedId);
+            this.takeHeldCardSettlement(civ, consumedId);
             civ.heldCardYears = 0;
             for (const m of members) m.needs.happiness = Math.min(100, m.needs.happiness + 10);
             cap.stockpile.knowledge += 12;
@@ -969,7 +1048,7 @@ export class WorldEngine {
       if (tile.resource !== 'none') {
         const cat = getDepositCategory(tile.resource);
         if (cat && cat !== 'ore') {
-          const maxCap = getDepositMaxCapacity(tile.resource);
+          const maxCap = getDepositMaxCapacity(tile.resource, tile.depositRarity ?? 0);
           const prevAmount = tile.resourceAmount;
 
           if (cat === 'plant') {
@@ -1725,6 +1804,14 @@ export class WorldEngine {
   public getOverwriteWarning(action: WorldActionId, tileId: number): string | null {
     if (this.state.activeBodyId !== 'home') return null;
     const tile = this.state.tiles[tileId];
+    if (
+      tile &&
+      action.startsWith('spawn_') &&
+      tile.resource === action.slice('spawn_'.length) &&
+      (tile.depositRarity ?? 0) < MAX_DEPOSIT_RARITY
+    ) {
+      return null;
+    }
     if (!needsOverwriteWarning(action, tile)) return null;
     const verb = DESTRUCTIVE_OVERWRITE_ACTIONS.has(action)
       ? 'diese Aktion würde das Vorkommen ersetzen'
@@ -1733,21 +1820,17 @@ export class WorldEngine {
   }
 
   /**
-   * Plays a world action / Fate Card. `offeredByCivId` marks a card sacrificed by that civ ("Bittopfer"):
-   * played inside its 3-ring territory radius (or instant) → 🙏 Gebet erhört!, elsewhere → disappointed believers.
+   * Applies the Bittopfer (sacrificed card prayer) devotion & reward outcome after playing or upgrading with a donor card.
    */
-  public performAction(
-    action: WorldActionId,
+  private resolveBittopferOutcome(
+    isInstant: boolean,
     tileId: number,
-    costOverride?: number,
-    offeredByCivId?: number,
-  ): { ok: boolean; message: string } {
-    const result = this.performActionCore(action, tileId, costOverride);
-    if (!result.ok || offeredByCivId === undefined) return result;
+    offeredByCivId: number | undefined,
+    baseMessage: string,
+  ): string {
+    if (offeredByCivId === undefined) return baseMessage;
     const donorCiv = this.state.civilizations.find((c) => c.id === offeredByCivId);
-    if (!donorCiv) return result;
-    const isInstant =
-      action === 'sky_rain' || FATE_CARD_POOL.find((c) => c.actionId === action)?.usageMode === 'instant';
+    if (!donorCiv) return baseMessage;
     const s = this.state;
     const capTile = this.getCivCapitalTile(donorCiv.id);
     if (isInstant || getCivPrayerRadiusTiles(s, donorCiv.id, 3).has(tileId)) {
@@ -1759,10 +1842,7 @@ export class WorldEngine {
       const msg = `🙏 Gebet erhört! ${donorCiv.name} jubelt über deine Gabe (+${PRAYER_ANSWERED_DEVOTION} Hingabe, +${PRAYER_ANSWERED_POINTS} ⚡)!`;
       pushMemory(s.chronicle, { year: s.year, icon: '🙏', text: msg }, 50);
       this.pushTicker('🙏', msg, capTile?.center ?? null, { civId: donorCiv.id });
-      return {
-        ok: true,
-        message: `${result.message} · 🙏 Gebet erhört (+${PRAYER_ANSWERED_DEVOTION} Hingabe, +${PRAYER_ANSWERED_POINTS} ⚡)!`,
-      };
+      return `${baseMessage} · 🙏 Gebet erhört (+${PRAYER_ANSWERED_DEVOTION} Hingabe, +${PRAYER_ANSWERED_POINTS} ⚡)!`;
     }
     const rival = s.civilizations.find(
       (c) => c.id !== donorCiv.id && getCivPrayerRadiusTiles(s, c.id, 3).has(tileId),
@@ -1773,7 +1853,86 @@ export class WorldEngine {
     donorCiv.devotion = Math.max(0, donorCiv.devotion - (rival ? PRAYER_GIVEN_TO_RIVAL_DEVOTION : PRAYER_IGNORED_DEVOTION));
     pushMemory(s.chronicle, { year: s.year, icon: rival ? '😞' : '😕', text: msg }, 50);
     this.pushTicker(rival ? '😞' : '😕', msg, capTile?.center ?? null, { civId: donorCiv.id });
-    return result;
+    return baseMessage;
+  }
+
+  /**
+   * Plays a world action / Fate Card. `offeredByCivId` marks a card sacrificed by that civ ("Bittopfer"):
+   * played inside its 3-ring territory radius (or instant) → 🙏 Gebet erhört!, elsewhere → disappointed believers.
+   */
+  public performAction(
+    action: WorldActionId,
+    tileId: number,
+    costOverride?: number,
+    offeredByCivId?: number,
+  ): ActionResult {
+    const result = this.performActionCore(action, tileId, costOverride);
+    if (!result.ok || offeredByCivId === undefined) return result;
+    const isInstant =
+      action === 'sky_rain' || FATE_CARD_POOL.find((c) => c.actionId === action)?.usageMode === 'instant';
+    return {
+      ok: true,
+      message: this.resolveBittopferOutcome(isInstant, tileId, offeredByCivId, result.message),
+    };
+  }
+
+  /**
+   * Upgrades an existing resource deposit's rarity tier (0..5) using matching Fate Cards.
+   * Refills capacity to the new scaled max and honors donor Bittopfer inside their 3-ring territory.
+   */
+  public upgradeDepositRarity(
+    tileId: number,
+    cardDefId: string,
+    offeredByCivId?: number,
+    costOverride?: number,
+  ): ActionResult {
+    const s = this.state;
+    const body = this.getActiveBody();
+    const tile = this.getActiveTiles()[tileId];
+    if (!tile) return { ok: false, message: 'Ungültiges Ziel.' };
+    if (tile.resource === 'none') {
+      return { ok: false, message: 'Auf dieser Kachel liegt kein Vorkommen zum Aufwerten.' };
+    }
+    const expectedCardId = getCardIdForResource(tile.resource);
+    if (!expectedCardId || expectedCardId !== cardDefId) {
+      return { ok: false, message: 'Diese Karte passt nicht zu diesem Rohstoffvorkommen.' };
+    }
+    const currentRarity = Math.max(0, tile.depositRarity ?? 0);
+    if (currentRarity >= MAX_DEPOSIT_RARITY) {
+      const maxMeta = getDepositRarityMeta(MAX_DEPOSIT_RARITY);
+      return {
+        ok: false,
+        message: `${RESOURCE_LABELS[tile.resource]} ist bereits ${maxMeta.icon} ${maxMeta.label} (maximale Stufe).`,
+      };
+    }
+    const cardDef = FATE_CARD_BY_ID.get(cardDefId);
+    if (!cardDef) return { ok: false, message: 'Unbekannte Karte.' };
+    const effectiveCost = costOverride ?? cardDef.cost;
+    if (s.worldPoints < effectiveCost) {
+      return { ok: false, message: `Nicht genug Weltpunkte (${effectiveCost} ⚡ benötigt).` };
+    }
+
+    const nextRarity = currentRarity + 1;
+    const nextMeta = getDepositRarityMeta(nextRarity);
+    const label = RESOURCE_LABELS[tile.resource];
+    this.spend(effectiveCost);
+    tile.depositRarity = nextRarity;
+    tile.resourceAmount = getDepositMaxCapacity(tile.resource, nextRarity);
+    s.dirtyTiles.add(tileId);
+
+    const msg = `✨ Aufwertung! ${label} ist jetzt ${nextMeta.icon} ${nextMeta.label} (${nextMeta.yieldMult}× Ertrag)!`;
+    pushMemory(s.chronicle, { year: s.year, icon: nextMeta.icon, text: msg }, 50);
+    if (body.id === 'home') {
+      this.emitEffect('gift', tile.center, nextMeta.colorHex, 2.0);
+      this.pushTicker(nextMeta.icon, msg, tile.center, { tileId });
+    } else {
+      this.pushTicker(nextMeta.icon, msg, null, { tileId });
+    }
+    this.onSoundCue?.('milestone');
+
+    const finalMsg =
+      body.id === 'home' ? this.resolveBittopferOutcome(false, tileId, offeredByCivId, msg) : msg;
+    return { ok: true, message: finalMsg };
   }
 
   /** Executes a World-Spirit Creation Power from the ✨ Schöpfung shop, enforcing epoch & cooldown gates. */
@@ -1832,6 +1991,17 @@ export class WorldEngine {
       civ.heldCardReasons = rest;
     }
     return reason;
+  }
+
+  /** Removes & returns the stored requesting settlement of a held card leaving the civ's hand. */
+  private takeHeldCardSettlement(civ: Civilization, cardId: string): { id: number; name: string } | undefined {
+    const entry = civ.heldCardSettlements?.[cardId];
+    if (civ.heldCardSettlements && !civ.heldCardIds.includes(cardId)) {
+      const rest = { ...civ.heldCardSettlements };
+      delete rest[cardId];
+      civ.heldCardSettlements = rest;
+    }
+    return entry;
   }
 
   private performActionCore(
@@ -1912,7 +2082,7 @@ export class WorldEngine {
       this.state.globalTempDelta = Math.max(-0.5, this.state.globalTempDelta - 0.25);
       for (const t of this.state.tiles) {
         if (t.resource === 'freshwater') {
-          t.resourceAmount = Math.min(95, t.resourceAmount + 12);
+          t.resourceAmount = Math.min(getDepositMaxCapacity('freshwater', t.depositRarity ?? 0), t.resourceAmount + 12);
         }
       }
       const msg = `🌧️ Himmelsregen segnet ${this.state.planetName}: Dürren beendet, CO₂ (−18 ppm) & Hitze gekühlt!`;
@@ -2186,6 +2356,7 @@ export class WorldEngine {
         return { ok: false, message: 'Dieser Rohstoff bzw. diese Herde braucht eine Landkachel.' };
       }
       this.spend(effectiveCost);
+      if (tile.resource !== resCard.resource) tile.depositRarity = 0;
       tile.resource = resCard.resource;
       tile.resourceAmount = resCard.amount;
       if (resCard.setBiome) tile.biome = resCard.setBiome;
@@ -2228,6 +2399,7 @@ export class WorldEngine {
         tile.landmark = 'mountain_peak';
         tile.resource = 'iron';
         tile.resourceAmount = 700;
+        tile.depositRarity = 0;
         tile.temperature = Math.max(-22, tile.temperature - 10);
         for (let i = 0; i < tile.neighbors.length; i++) {
           const n = this.state.tiles[tile.neighbors[i]];
@@ -2255,6 +2427,7 @@ export class WorldEngine {
         tile.landmark = 'freshwater_lake';
         tile.resource = 'fish';
         tile.resourceAmount = 80;
+        tile.depositRarity = 0;
         for (const nId of tile.neighbors) {
           const n = this.state.tiles[nId];
           if (!n.isWater) {
@@ -2300,6 +2473,7 @@ export class WorldEngine {
         tile.landmark = 'sacred_grove';
         tile.resource = 'forest';
         tile.resourceAmount = 100;
+        tile.depositRarity = 0;
         tile.fertility = 1;
         this.markDirtyWithNeighbors(tile);
         this.boostNearbyDevotion(tile, 12, 'Heiliger Hain');
@@ -2355,6 +2529,7 @@ export class WorldEngine {
         this.spend(effectiveCost);
         tile.resource = 'starmetal';
         tile.resourceAmount = 450;
+        tile.depositRarity = 0;
         tile.landmark = 'meteor_crater';
         this.state.meteorSites.push({
           id: this.nextEntityId++,
@@ -2478,7 +2653,7 @@ export class WorldEngine {
         message: 'Hier gibt es kein bestehendes Vorkommen zum Erneuern (ausgerottete Tierherden müssen neu angesiedelt werden).',
       };
     }
-    const maxCap = getDepositMaxCapacity(tile.resource);
+    const maxCap = getDepositMaxCapacity(tile.resource, tile.depositRarity ?? 0);
     if (tile.resourceAmount >= maxCap) {
       return { ok: false, message: 'Dieses Vorkommen ist bereits vollständig gefüllt.' };
     }
@@ -2584,6 +2759,7 @@ export class WorldEngine {
       }
       tile.resource = 'water_ice';
       tile.resourceAmount = Math.min(getDepositMaxCapacity('water_ice'), this.rng.int(450, 600));
+      tile.depositRarity = 0;
       this.spend(cost);
       this.markDirtyWithNeighbors(tile);
       const msg = `☄️ Ein Eis-Komet schlägt auf ${body.name} ein und hinterlässt ein Wassereis-Feld!`;
@@ -2593,7 +2769,9 @@ export class WorldEngine {
       return { ok: true, message: msg };
     }
     const isHe3 = action === 'spawn_helium3';
-    tile.resource = isHe3 ? 'helium3' : 'lunar_titanium';
+    const targetRes: ResourceType = isHe3 ? 'helium3' : 'lunar_titanium';
+    if (tile.resource !== targetRes) tile.depositRarity = 0;
+    tile.resource = targetRes;
     tile.resourceAmount = isHe3 ? this.rng.int(600, 750) : this.rng.int(500, 700);
     this.spend(cost);
     this.markDirtyWithNeighbors(tile);

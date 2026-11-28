@@ -123,12 +123,17 @@ export interface FateCardDef {
 export interface HandCard {
   uid: string;
   defId: string;
+  /** Stack size for identical (defId + offeredByCivId) cards; defaults to 1 */
+  count?: number;
   /** Blessed by a civilization's grand sacrifice -> 50% off World Point cost! */
   blessed?: boolean;
   /** Civilization that sacrificed this card to the player */
   offeredByCivId?: number;
   offeredByCivName?: string;
   offeredByCivColor?: string;
+  /** Specific settlement that triggered the shortage / prayer */
+  offeredBySettlementId?: number;
+  offeredBySettlementName?: string;
   /** Concrete German prayer reason, e.g. "💧 Bittet um Trinkwasser" */
   offeredReason?: string;
 }
@@ -138,6 +143,8 @@ export interface CardDonor {
   civId: number;
   civName: string;
   civColor: string;
+  settlementId?: number;
+  settlementName?: string;
   reason?: string;
 }
 
@@ -147,9 +154,13 @@ export interface CardDeckState {
   claimedUniqueIds: string[];
 }
 
-export const DEFAULT_MAX_HAND_SIZE = 6;
+export const DEFAULT_MAX_HAND_SIZE = 8;
 /** World Points granted for dissolving an unwanted hand card. */
 export const RECYCLE_CARD_POINTS = 5;
+
+export function getCardCount(card: HandCard): number {
+  return Math.max(1, card.count ?? 1);
+}
 
 export const FATE_CARD_POOL: FateCardDef[] = [
   // ================= Survival essentials, herds & first gifts =================
@@ -867,24 +878,50 @@ export function normalizeDeck(raw: Partial<CardDeckState> | null | undefined): C
   };
 }
 
-/** Removes a played card from the hand (remembering played Unique cards). */
-export function consumeHandCard(deck: CardDeckState, handCardUid: string): CardDeckState {
+const RESOURCE_TO_CARD_ID = new Map<ResourceType, string>(
+  FATE_CARD_POOL.filter((c) => c.actionId.startsWith('spawn_') && c.category === 'resource').map((c) => [
+    c.actionId.slice('spawn_'.length) as ResourceType,
+    c.id,
+  ]),
+);
+
+/** Maps a deposit ResourceType to its corresponding FateCardDef id (or null if none). */
+export function getCardIdForResource(resource: ResourceType): string | null {
+  if (resource === 'none') return null;
+  return RESOURCE_TO_CARD_ID.get(resource) ?? null;
+}
+
+/** Removes `amount` (default 1) from a hand stack, deleting it once depleted (and remembering Unique cards). */
+export function consumeHandCard(deck: CardDeckState, handCardUid: string, amount = 1): CardDeckState {
   const card = deck.hand.find((h) => h.uid === handCardUid);
   if (!card) return deck;
   const def = FATE_CARD_BY_ID.get(card.defId);
+  const take = Math.max(1, Math.floor(amount));
+  const remaining = getCardCount(card) - take;
+  const nextHand =
+    remaining > 0
+      ? deck.hand.map((h) => (h.uid === handCardUid ? { ...h, count: remaining } : h))
+      : deck.hand.filter((h) => h.uid !== handCardUid);
   return {
     ...deck,
-    hand: deck.hand.filter((h) => h.uid !== handCardUid),
+    hand: nextHand,
     claimedUniqueIds:
-      def?.unique && !deck.claimedUniqueIds.includes(def.id) ? [...deck.claimedUniqueIds, def.id] : deck.claimedUniqueIds,
+      remaining <= 0 && def?.unique && !deck.claimedUniqueIds.includes(def.id)
+        ? [...deck.claimedUniqueIds, def.id]
+        : deck.claimedUniqueIds,
   };
 }
 
-/** Dissolves an unwanted hand card (never "Erstes Volk"); the caller grants RECYCLE_CARD_POINTS ⚡. */
+/** Dissolves 1 card from an unwanted hand stack (never "Erstes Volk"); the caller grants RECYCLE_CARD_POINTS ⚡. */
 export function recycleHandCard(deck: CardDeckState, handCardUid: string): { deck: CardDeckState; ok: boolean } {
   const card = deck.hand.find((h) => h.uid === handCardUid);
   if (!card || card.defId === FIRST_CIV_CARD.id) return { deck, ok: false };
-  return { deck: { ...deck, hand: deck.hand.filter((h) => h.uid !== handCardUid) }, ok: true };
+  const remaining = getCardCount(card) - 1;
+  const nextHand =
+    remaining > 0
+      ? deck.hand.map((h) => (h.uid === handCardUid ? { ...h, count: remaining } : h))
+      : deck.hand.filter((h) => h.uid !== handCardUid);
+  return { deck: { ...deck, hand: nextHand }, ok: true };
 }
 
 /** Urzeit-Startpaket: water + food essentials so a first civ is never doomed by its spawn location. */
@@ -893,8 +930,8 @@ export function drawStarterCardIds(_rng: SeededRng): string[] {
 }
 
 /**
- * Adds a card directly into the player's hand (sacrifices, starter pack). Allows up to maxHandSize + 2.
- * Returns the same deck object when the card cannot be added (full hand, unknown or duplicate Unique).
+ * Adds a card directly into the player's hand (sacrifices, starter pack), stacking identical
+ * (defId + offeredByCivId) cards into a single slot. Allows up to maxHandSize + 2 distinct stacks.
  */
 export function addBonusCardToHand(
   deck: CardDeckState,
@@ -904,14 +941,38 @@ export function addBonusCardToHand(
 ): CardDeckState {
   const def = FATE_CARD_BY_ID.get(defId);
   if (!def) return deck;
-  if (deck.hand.length >= deck.maxHandSize + 2) return deck;
   if (def.unique && (deck.claimedUniqueIds.includes(defId) || deck.hand.some((h) => h.defId === defId))) return deck;
-  const card: HandCard = { uid: `c_${nextCardUid++}`, defId };
+
+  const existingIdx = !def.unique
+    ? deck.hand.findIndex((h) => h.defId === defId && h.offeredByCivId === donor?.civId)
+    : -1;
+  if (existingIdx !== -1) {
+    const nextHand = deck.hand.map((h, i) => {
+      if (i !== existingIdx) return h;
+      const updated: HandCard = {
+        ...h,
+        count: getCardCount(h) + 1,
+      };
+      if (h.blessed || blessed) updated.blessed = true;
+      if (donor?.civName) updated.offeredByCivName = donor.civName;
+      if (donor?.civColor) updated.offeredByCivColor = donor.civColor;
+      if (donor?.settlementId !== undefined) updated.offeredBySettlementId = donor.settlementId;
+      if (donor?.settlementName) updated.offeredBySettlementName = donor.settlementName;
+      if (donor?.reason) updated.offeredReason = donor.reason;
+      return updated;
+    });
+    return { ...deck, hand: nextHand };
+  }
+
+  if (deck.hand.length >= deck.maxHandSize + 2) return deck;
+  const card: HandCard = { uid: `c_${nextCardUid++}`, defId, count: 1 };
   if (blessed) card.blessed = true;
   if (donor) {
     card.offeredByCivId = donor.civId;
     card.offeredByCivName = donor.civName;
     card.offeredByCivColor = donor.civColor;
+    if (donor.settlementId !== undefined) card.offeredBySettlementId = donor.settlementId;
+    if (donor.settlementName) card.offeredBySettlementName = donor.settlementName;
     if (donor.reason) card.offeredReason = donor.reason;
   }
   return { ...deck, hand: [...deck.hand, card] };

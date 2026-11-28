@@ -11,9 +11,12 @@ import {
   consumeHandCard,
   createInitialDeck,
   drawStarterCardIds,
+  getCardCount,
   getEffectiveCardCost,
   recycleHandCard,
 } from './sim/cards';
+import { RESOURCE_LABELS } from './sim/data/catalog';
+import { MAX_DEPOSIT_RARITY, getDepositRarityMeta } from './sim/data/economyCatalog';
 import { DECREE_BY_ID, getDecreeUpkeepPerYear } from './sim/decrees';
 import {
   CREATION_POWER_BY_ID,
@@ -33,6 +36,7 @@ import {
   OverlayMode,
   PlanetSize,
   PlanetType,
+  ResourceType,
   SelectionTarget,
   WorldActionId,
   WorldArtifact,
@@ -211,12 +215,14 @@ export function App() {
       }
     };
 
-    engine.onCardSacrificed = (cardDefId, civ, blessed, reason) => {
+    engine.onCardSacrificed = (cardDefId, civ, blessed, reason, settlementId, settlementName) => {
       const card = FATE_CARD_BY_ID.get(cardDefId);
       const nextDeck = addBonusCardToHand(deckRef.current, cardDefId, blessed, {
         civId: civ.id,
         civName: civ.name,
         civColor: civ.color,
+        settlementId,
+        settlementName,
         reason,
       });
       if (nextDeck === deckRef.current) {
@@ -231,7 +237,7 @@ export function App() {
         if (card) {
           showToast(
             true,
-            `✨ ${civ.name} opfert dir ${card.icon} „${card.label}“${blessed ? ' (✨ Geweiht −50 % ⚡)' : ''} direkt in deine Hand!`,
+            `✨ ${civ.name}${settlementName ? ` (${settlementName})` : ''} opfert dir ${card.icon} „${card.label}“${blessed ? ' (✨ Geweiht −50 % ⚡)' : ''} direkt in deine Hand!`,
           );
         }
       }
@@ -316,6 +322,49 @@ export function App() {
         const handCard = deckRef.current.hand.find((h) => h.uid === handUid);
         const cardDef = handCard ? FATE_CARD_BY_ID.get(handCard.defId) : undefined;
         if (cardDef?.usageMode === 'instant') return;
+
+        // Playing a resource card onto an existing deposit of the SAME resource upgrades its Rarity tier!
+        if (handCard && cardDef?.category === 'resource' && currentAction.startsWith('spawn_')) {
+          const cardResource = currentAction.slice('spawn_'.length) as ResourceType;
+          const targetTile = engine.getActiveTiles()[tileId];
+          if (targetTile && targetTile.resource === cardResource) {
+            pendingOverwriteRef.current = null;
+            const currentRarity = Math.max(0, targetTile.depositRarity ?? 0);
+            if (currentRarity >= MAX_DEPOSIT_RARITY) {
+              const maxMeta = getDepositRarityMeta(MAX_DEPOSIT_RARITY);
+              showToast(
+                false,
+                `${RESOURCE_LABELS[targetTile.resource]} ist bereits ${maxMeta.icon} ${maxMeta.label} (maximale Stufe).`,
+              );
+              return;
+            }
+            const nextMeta = getDepositRarityMeta(currentRarity + 1);
+            const stackCount = getCardCount(handCard);
+            if (stackCount < nextMeta.cardsRequired) {
+              showToast(
+                false,
+                `Für ${nextMeta.icon} ${nextMeta.label} werden ${nextMeta.cardsRequired}× ${cardDef.icon} ${cardDef.label} im Stapel benötigt (aktuell ${stackCount}/${nextMeta.cardsRequired}).`,
+              );
+              return;
+            }
+            const costOverride = getEffectiveCardCost(handCard);
+            const upgradeResult = engine.upgradeDepositRarity(
+              tileId,
+              handCard.defId,
+              handCard.offeredByCivId,
+              costOverride,
+            );
+            showToast(upgradeResult.ok, upgradeResult.message);
+            if (upgradeResult.ok) {
+              setSelectedHandUid(null);
+              const nextDeck = consumeHandCard(deckRef.current, handUid, nextMeta.cardsRequired);
+              deckRef.current = nextDeck;
+              setDeck(nextDeck);
+            }
+            bumpUi();
+            return;
+          }
+        }
 
         // Replacing an active deposit (water/food card or terrain/landmark/meteor) needs a 2nd click on the same tile
         if (checkOverwriteConfirmation(`card:${handUid}`, currentAction)) {
@@ -732,22 +781,28 @@ export function App() {
     }
   }, [ensureHomeView]);
 
-  /** "🧭 Zum Volk": flies to the donor civ's capital while keeping the sacrificed card selected. */
+  /** "🧭 Zum Volk": flies directly to the requesting settlement (or donor civ's capital) while keeping the card selected. */
   const handleFlyToCiv = useCallback(
-    (civId: number) => {
+    (civId: number, settlementId?: number) => {
       const engine = engineRef.current;
       if (!engine) return;
       setViewMode('surface');
       if (engine.state.activeBodyId !== 'home' && engine.setActiveBody('home').ok) {
         sceneRef.current?.switchBody();
       }
-      const cap = engine.state.settlements.find((s) => s.civId === civId);
-      if (!cap) {
+      const targetSettlement =
+        (settlementId !== undefined
+          ? engine.state.settlements.find((s) => s.id === settlementId)
+          : undefined) ?? engine.state.settlements.find((s) => s.civId === civId);
+      if (!targetSettlement) {
         showToast(false, 'Dieses Volk hat keine Siedlung mehr.');
         return;
       }
       setFollowCitizenId(null);
-      sceneRef.current?.flyTo(engine.state.tiles[cap.tileId].center, getPlanetRadius(engine.state.planetSize) + 6.5);
+      sceneRef.current?.flyTo(
+        engine.state.tiles[targetSettlement.tileId].center,
+        getPlanetRadius(engine.state.planetSize) + 6.5,
+      );
       bumpUi();
     },
     [bumpUi, showToast],
@@ -1029,10 +1084,43 @@ export function App() {
       const result = engine.performAction(def.actionId, 0, costOverride, handCard.offeredByCivId);
       showToast(result.ok, result.message);
       if (result.ok) {
-        setSelectedHandUid((curr) => (curr === handUid ? null : curr));
         const nextDeck = consumeHandCard(deckRef.current, handUid);
+        if (!nextDeck.hand.some((h) => h.uid === handUid)) {
+          setSelectedHandUid((curr) => (curr === handUid ? null : curr));
+        }
         deckRef.current = nextDeck;
         setDeck(nextDeck);
+      }
+      bumpUi();
+    },
+    [bumpUi, showToast],
+  );
+
+  const handleUpgradeDeposit = useCallback(
+    (tileId: number, handUid: string, cardsNeeded: number) => {
+      const engine = engineRef.current;
+      if (!engine) return;
+      const handCard = deckRef.current.hand.find((h) => h.uid === handUid);
+      if (!handCard) return;
+      const stackCount = getCardCount(handCard);
+      const def = FATE_CARD_BY_ID.get(handCard.defId);
+      if (stackCount < cardsNeeded) {
+        showToast(
+          false,
+          `Es werden ${cardsNeeded}× ${def?.icon ?? ''} ${def?.label ?? 'Karte'} im Stapel benötigt (aktuell ${stackCount}/${cardsNeeded}).`,
+        );
+        return;
+      }
+      const costOverride = getEffectiveCardCost(handCard);
+      const result = engine.upgradeDepositRarity(tileId, handCard.defId, handCard.offeredByCivId, costOverride);
+      showToast(result.ok, result.message);
+      if (result.ok) {
+        const nextDeck = consumeHandCard(deckRef.current, handUid, cardsNeeded);
+        deckRef.current = nextDeck;
+        setDeck(nextDeck);
+        if (!nextDeck.hand.some((h) => h.uid === handUid)) {
+          setSelectedHandUid((curr) => (curr === handUid ? null : curr));
+        }
       }
       bumpUi();
     },
@@ -1047,7 +1135,9 @@ export function App() {
       const { deck: nextDeck, ok } = recycleHandCard(deckRef.current, handUid);
       if (!ok || !handCard) return;
       engine.state.worldPoints += RECYCLE_CARD_POINTS;
-      setSelectedHandUid((curr) => (curr === handUid ? null : curr));
+      if (!nextDeck.hand.some((h) => h.uid === handUid)) {
+        setSelectedHandUid((curr) => (curr === handUid ? null : curr));
+      }
       deckRef.current = nextDeck;
       setDeck(nextDeck);
       const def = FATE_CARD_BY_ID.get(handCard.defId);
@@ -1395,6 +1485,8 @@ export function App() {
         onPokeCitizen={handlePokeCitizen}
         onFlyTo={handleFlyTo}
         onOpenDecrees={(civId) => handleOpenDecreesForCiv(civId ?? null)}
+        hand={deck.hand}
+        onUpgradeDeposit={handleUpgradeDeposit}
       />
 
       {/* Bottom-Left Live Ticker & Favorite Dynasties */}

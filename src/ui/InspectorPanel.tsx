@@ -23,7 +23,14 @@ import {
   X,
 } from 'lucide-react';
 import { ARTIFACT_BY_ID, getArtifactBonusesForCiv, getOriginalPowerText } from '../sim/artifacts';
-import { FATE_CARD_BY_ID, getCardStyle } from '../sim/cards';
+import {
+  FATE_CARD_BY_ID,
+  HandCard,
+  getCardCount,
+  getCardIdForResource,
+  getCardStyle,
+  getEffectiveCardCost,
+} from '../sim/cards';
 import { getSettlementSpaceUsage } from '../sim/citySpace';
 import { COLONY_BUILDING_META, COLONY_TIER_META } from '../sim/colonies';
 import {
@@ -47,8 +54,10 @@ import {
   GOOD_CATEGORY_LABELS,
   GoodCategory,
   MASTERY_DOMAINS,
+  MAX_DEPOSIT_RARITY,
   getDepositCategory,
   getDepositMaxCapacity,
+  getDepositRarityMeta,
   getGood,
   getMasteryCapForEpoch,
   getMasteryEfficiency,
@@ -111,10 +120,10 @@ const WILDLIFE_RESOURCES = new Set<ResourceType>([
   'horses',
 ]);
 
-function renderDepositStatusBadge(resource: ResourceType, amount: number) {
+function renderDepositStatusBadge(resource: ResourceType, amount: number, rarity = 0) {
   const cat = getDepositCategory(resource);
   if (!cat) return null;
-  const maxCap = getDepositMaxCapacity(resource);
+  const maxCap = getDepositMaxCapacity(resource, rarity);
   const rounded = Math.max(0, Math.round(amount));
 
   let toneClass = 'border-[#2a384a] bg-[#121821] text-[#93a4b8]';
@@ -173,6 +182,8 @@ export interface InspectorPanelProps {
   onPokeCitizen: (citizenId: number) => void;
   onFlyTo: (pos: Vec3, targetDistance?: number) => void;
   onOpenDecrees?: (civId?: number | null) => void;
+  hand?: HandCard[];
+  onUpgradeDeposit?: (tileId: number, handUid: string, cardsNeeded: number) => void;
 }
 
 const CITIZEN_STATE_LABELS: Record<CitizenState, string> = {
@@ -483,6 +494,8 @@ export function InspectorPanel({
   onPokeCitizen,
   onFlyTo,
   onOpenDecrees,
+  hand = [],
+  onUpgradeDeposit,
 }: InspectorPanelProps) {
   const [settlementTab, setSettlementTab] = useState<SettlementTab>('overview');
   const [civTab, setCivTab] = useState<CivTab>('overview');
@@ -2630,6 +2643,108 @@ export function InspectorPanel({
     );
   };
 
+  const renderDepositDetails = (tile: Tile, meterColorClass: string) => {
+    if (tile.resource === 'none') return null;
+    const rarity = Math.max(0, tile.depositRarity ?? 0);
+    const rarityMeta = getDepositRarityMeta(rarity);
+    const maxCap = getDepositMaxCapacity(tile.resource, rarity);
+    const cardDefId = getCardIdForResource(tile.resource);
+    const cardDef = cardDefId ? FATE_CARD_BY_ID.get(cardDefId) ?? null : null;
+    const nextMeta = rarity < MAX_DEPOSIT_RARITY ? getDepositRarityMeta(rarity + 1) : null;
+    const cardsNeeded = nextMeta?.cardsRequired ?? 0;
+
+    const matchingStacks = cardDefId
+      ? hand
+          .filter((h) => h.defId === cardDefId)
+          .sort((a, b) => {
+            const aReady = getCardCount(a) >= cardsNeeded ? 1 : 0;
+            const bReady = getCardCount(b) >= cardsNeeded ? 1 : 0;
+            if (aReady !== bReady) return bReady - aReady;
+            const aMatch = tile.ownerCivId !== null && a.offeredByCivId === tile.ownerCivId ? 1 : 0;
+            const bMatch = tile.ownerCivId !== null && b.offeredByCivId === tile.ownerCivId ? 1 : 0;
+            if (aMatch !== bMatch) return bMatch - aMatch;
+            return getCardCount(b) - getCardCount(a);
+          })
+      : [];
+    const bestStack = matchingStacks[0] ?? null;
+    const stackCount = bestStack ? getCardCount(bestStack) : 0;
+    const upgradeCost = bestStack ? getEffectiveCardCost(bestStack) : cardDef?.cost ?? 0;
+    const canUpgrade = Boolean(
+      nextMeta && onUpgradeDeposit && bestStack && stackCount >= cardsNeeded && state.worldPoints >= upgradeCost,
+    );
+    const yieldLabel = Number.isInteger(rarityMeta.yieldMult)
+      ? `${rarityMeta.yieldMult}`
+      : rarityMeta.yieldMult.toFixed(1).replace('.', ',');
+
+    return (
+      <div className="space-y-2">
+        <div
+          className="flex flex-wrap items-center justify-between gap-1.5 rounded-lg border bg-[#121821] px-2.5 py-1.5 text-xs"
+          style={{ borderColor: `${rarityMeta.colorHex}55` }}
+        >
+          <span className="flex items-center gap-1.5 font-semibold text-[#eef4fa]">
+            <span>{rarityMeta.icon}</span>
+            <span style={{ color: rarityMeta.colorHex }}>{rarityMeta.label}</span>
+          </span>
+          <span className="font-display tabular-nums text-[#93a4b8]">
+            {yieldLabel}× Ertrag · Max {maxCap}
+          </span>
+        </div>
+        <MeterBar
+          label="Vorrat"
+          value={tile.resourceAmount}
+          max={maxCap}
+          colorClass={meterColorClass}
+          valueText={
+            tile.resourceAmount <= 0 ? 'Erschöpft' : `${Math.round(tile.resourceAmount)} / ${maxCap}`
+          }
+        />
+        {renderDepositStatusBadge(tile.resource, tile.resourceAmount, rarity)}
+        {nextMeta && cardDef && (
+          <div className="space-y-1.5 rounded-lg border border-[#2a384a] bg-[#121821]/80 p-2 text-xs">
+            <div className="flex items-center justify-between gap-2 text-[#93a4b8]">
+              <span>
+                Nächste Stufe:{' '}
+                <strong className="text-[#eef4fa]">
+                  {nextMeta.icon} {nextMeta.label}
+                </strong>
+              </span>
+              <span className="font-display tabular-nums text-[#67d4f1]">
+                {nextMeta.yieldMult.toFixed(1).replace('.', ',')}× Ertrag
+              </span>
+            </div>
+            {onUpgradeDeposit && bestStack && stackCount >= cardsNeeded ? (
+              <button
+                type="button"
+                disabled={!canUpgrade}
+                onClick={() => onUpgradeDeposit(tile.id, bestStack.uid, cardsNeeded)}
+                className={`font-display flex w-full items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold tabular-nums transition ${
+                  canUpgrade
+                    ? 'border-[#67d4f1]/60 bg-[#67d4f1]/15 text-[#eef4fa] hover:bg-[#67d4f1]/25 cursor-pointer'
+                    : 'border-[#2a384a] bg-[#1a2330]/60 text-[#93a4b8] cursor-not-allowed'
+                }`}
+              >
+                <span>
+                  ⬆️ Auf {nextMeta.icon} {nextMeta.label} aufwerten ({cardsNeeded}× Karte · {upgradeCost} ⚡)
+                </span>
+              </button>
+            ) : (
+              <div className="font-display tabular-nums text-[#93a4b8]">
+                {stackCount} / {cardsNeeded} {cardDef.icon} {cardDef.label}
+                {bestStack?.offeredByCivName ? ` von ${bestStack.offeredByCivName}` : ''} gesammelt
+              </div>
+            )}
+            {bestStack && stackCount >= cardsNeeded && state.worldPoints < upgradeCost && (
+              <div className="font-display tabular-nums text-[#f87171]">
+                Zu wenig Weltpunkte ({Math.floor(state.worldPoints)} / {upgradeCost} ⚡)
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   /** Moon / exoplanet tile telemetry card. */
   const renderOffworldTile = (tile: Tile) => {
     const body = engine.getActiveBody();
@@ -2742,22 +2857,7 @@ export function InspectorPanel({
               <span className="text-[#93a4b8]">Rohstoffvorkommen</span>
               <span className="font-semibold text-[#eef4fa]">{RESOURCE_LABELS[tile.resource]}</span>
             </div>
-            {tile.resource !== 'none' && (
-              <div className="space-y-2">
-                <MeterBar
-                  label="Vorrat"
-                  value={tile.resourceAmount}
-                  max={getDepositMaxCapacity(tile.resource)}
-                  colorClass="bg-[#67d4f1]"
-                  valueText={
-                    tile.resourceAmount <= 0
-                      ? 'Erschöpft'
-                      : `${Math.round(tile.resourceAmount)} / ${getDepositMaxCapacity(tile.resource)}`
-                  }
-                />
-                {renderDepositStatusBadge(tile.resource, tile.resourceAmount)}
-              </div>
-            )}
+            {tile.resource !== 'none' && renderDepositDetails(tile, 'bg-[#67d4f1]')}
           </section>
 
           {!colony && (
@@ -3148,18 +3248,7 @@ export function InspectorPanel({
             </div>
             {tile.resource !== 'none' && (
               <div className="space-y-2">
-                <MeterBar
-                  label="Vorrat"
-                  value={tile.resourceAmount}
-                  max={getDepositMaxCapacity(tile.resource)}
-                  colorClass="bg-[#34d399]"
-                  valueText={
-                    tile.resourceAmount <= 0
-                      ? 'Erschöpft'
-                      : `${Math.round(tile.resourceAmount)} / ${getDepositMaxCapacity(tile.resource)}`
-                  }
-                />
-                {renderDepositStatusBadge(tile.resource, tile.resourceAmount)}
+                {renderDepositDetails(tile, 'bg-[#34d399]')}
                 {tile.resource === 'stone' && (
                   <p className="text-xs text-[#34d399]">
                     💎 Birgt tief drin Smaragde, Rubine & Diamanten.

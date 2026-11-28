@@ -80,6 +80,7 @@ export function deserializeSaveFile(rawJson: string): { world: WorldState; deck:
 
   const world: WorldState = {
     ...(parsed.world as Omit<WorldState, 'dirtyTiles'>),
+    tiles: parsed.world.tiles.map((t) => ({ ...t, depositRarity: t.depositRarity ?? 0 })),
     planetSize: parsed.world.planetSize ?? inferPlanetSizeFromTileCount(parsed.world.tiles.length),
     dirtyTiles: new Set<number>(),
     allTilesDirty: true,
@@ -174,6 +175,7 @@ function migrateBody(body: CelestialBody, defaults: CelestialBody[]): CelestialB
   const fallback = defaults.find((d) => d.id === body.id);
   return {
     ...body,
+    tiles: (body.tiles ?? []).map((t) => ({ ...t, depositRarity: t.depositRarity ?? 0 })),
     scanProgress: body.scanProgress ?? (body.discovered ? 100 : 0),
     orbit: body.orbit ?? fallback?.orbit ?? { parentId: null, radiusAU: 1, periodYears: 1, phase: 0 },
     terraformProgress: body.terraformProgress ?? 0,

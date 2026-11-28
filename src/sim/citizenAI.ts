@@ -9,6 +9,7 @@ import {
   addGood,
   consumeEdibleFood,
   getDepositCategory,
+  getDepositRarityMeta,
   getGood,
   getMasteryEfficiency,
   getTotalFood,
@@ -1145,11 +1146,17 @@ function completeCitizenAction(
       const droughtMult = tile.resource === 'berries' && state.activeDroughtYears > 0 ? 0.5 : 1;
       const foodBonus = def.primaryGood === 'food' ? foodYieldMult : 1;
       const husbandryMasteryBoost = def.isAnimal && skill >= 85 ? 1.65 : 1;
+      const rarityMult = getDepositRarityMeta(tile.depositRarity ?? 0).yieldMult;
 
       const maxTake = isSustainableHunting ? tile.resourceAmount - 2 : tile.resourceAmount;
       const rawHarvest = Math.min(
         maxTake,
-        Math.max(1, Math.round(def.baseYield * eff * toolBonus * carryMult * droughtMult * foodBonus * husbandryMasteryBoost)),
+        Math.max(
+          1,
+          Math.round(
+            def.baseYield * eff * toolBonus * carryMult * droughtMult * foodBonus * husbandryMasteryBoost * rarityMult,
+          ),
+        ),
       );
 
       // Sustainable forestry >= 85% or master husbandry >= 85% depletes more gently
@@ -1175,6 +1182,7 @@ function completeCitizenAction(
         state.dirtyTiles.add(tile.id);
         if (cat === 'animal') {
           tile.resource = 'none';
+          tile.depositRarity = 0;
           const extMsg = `🦴 Überjagung: Die ${label} nahe ${settlement.name} wurden ausgerottet!`;
           pushMemory(state.chronicle, { year: state.year, icon: '🦴', text: extMsg }, 50);
           pushMemory(settlement.chronicle, { year: state.year, icon: '🦴', text: extMsg });

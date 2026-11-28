@@ -11,6 +11,7 @@ import {
   Civilization,
   GoodId,
   PickupItemId,
+  ResourceType,
   Settlement,
   Tile,
 } from '../sim/types';
@@ -97,6 +98,209 @@ const MAX_LUNAR_ASTRONAUTS = 144;
 const MAX_ROCKETS = 16;
 const ROCKET_MAX_ALTITUDE = 9;
 const MAX_FIRE_SPARKS = 640;
+const MAX_RARITY_RINGS = 2400;
+const MAX_RARITY_STRUCTURES = 1200;
+const MAX_OFFWORLD_RARITY = 320;
+
+const RARITY_SCALE_MULT: readonly number[] = [1.0, 1.16, 1.32, 1.5, 1.7, 1.92];
+const RARITY_COLORS: readonly number[] = [
+  0xffffff,
+  0x22c55e, // Stufe 1: Selten (Grün)
+  0x38bdf8, // Stufe 2: Blau
+  0xfacc15, // Stufe 3: Gelb
+  0xc084fc, // Stufe 4: Lila
+  0xf97316, // Stufe 5: Legendär (Orange)
+];
+
+function getTileDepositRarity(tile: Tile): number {
+  return Math.max(0, Math.min(5, (tile as { depositRarity?: number }).depositRarity ?? 0));
+}
+
+function getRarityStructureScale(rarity: number): number {
+  if (rarity >= 5) return 1.38;
+  if (rarity === 4) return 1.18;
+  return 1.0;
+}
+
+function getRarityStructureKind(resource: ResourceType): 'mine' | 'nature' | 'herd' {
+  switch (resource) {
+    case 'forest':
+    case 'berries':
+    case 'fiber':
+    case 'herbs':
+    case 'freshwater':
+      return 'nature';
+    case 'cattle':
+    case 'sheep':
+    case 'horses':
+    case 'wild_game':
+    case 'bees':
+    case 'fish':
+      return 'herd';
+    default:
+      return 'mine';
+  }
+}
+
+/** Multiplies MeshStandardMaterial emissive radiance by per-instance color for crisp colored HDR glow. */
+function tintEmissiveByInstanceColor(mat: THREE.MeshStandardMaterial): THREE.MeshStandardMaterial {
+  mat.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      'vec3 totalEmissiveRadiance = emissive;',
+      `vec3 totalEmissiveRadiance = emissive;
+#if defined( USE_COLOR_ALPHA )
+  totalEmissiveRadiance *= vColor.rgb;
+#elif defined( USE_COLOR )
+  totalEmissiveRadiance *= vColor;
+#endif`,
+    );
+  };
+  return mat;
+}
+
+/** Converts a BufferGeometry to non-indexed and enforces finite positions & unit normals (HDR bloom safe). */
+function sanitizeGeometry(geo: THREE.BufferGeometry): THREE.BufferGeometry {
+  const nonIndexed = geo.index ? geo.toNonIndexed() : geo;
+  if (nonIndexed !== geo) geo.dispose();
+  if (!nonIndexed.getAttribute('normal')) nonIndexed.computeVertexNormals();
+  const pos = nonIndexed.getAttribute('position');
+  const norm = nonIndexed.getAttribute('normal');
+  for (let i = 0; i < pos.count; i++) {
+    const px = pos.getX(i);
+    const py = pos.getY(i);
+    const pz = pos.getZ(i);
+    if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) {
+      pos.setXYZ(i, 0, 0, 0);
+    }
+    let nx = norm.getX(i);
+    let ny = norm.getY(i);
+    let nz = norm.getZ(i);
+    const lenSq = nx * nx + ny * ny + nz * nz;
+    if (Number.isFinite(lenSq) && lenSq > 1e-10) {
+      const inv = 1 / Math.sqrt(lenSq);
+      nx *= inv;
+      ny *= inv;
+      nz *= inv;
+    } else {
+      nx = 0;
+      ny = 1;
+      nz = 0;
+    }
+    norm.setXYZ(i, nx, ny, nz);
+  }
+  pos.needsUpdate = true;
+  norm.needsUpdate = true;
+  nonIndexed.computeBoundingBox();
+  nonIndexed.computeBoundingSphere();
+  return nonIndexed;
+}
+
+interface ColoredGeoPart {
+  geo: THREE.BufferGeometry;
+  colorHex: number;
+}
+
+/** Merges multiple geometries with per-part vertex colors into a single non-indexed HDR-safe BufferGeometry. */
+function mergeColoredGeometries(parts: ColoredGeoPart[]): THREE.BufferGeometry {
+  const nonIndexed = parts.map(({ geo, colorHex }) => {
+    const ni = geo.index ? geo.toNonIndexed() : geo;
+    if (ni !== geo) geo.dispose();
+    return { geo: ni, colorHex };
+  });
+
+  let totalVerts = 0;
+  for (const { geo } of nonIndexed) {
+    totalVerts += geo.getAttribute('position').count;
+  }
+
+  const posArr = new Float32Array(totalVerts * 3);
+  const normArr = new Float32Array(totalVerts * 3);
+  const colArr = new Float32Array(totalVerts * 3);
+  const tmpCol = new THREE.Color();
+  let offset = 0;
+
+  for (const { geo, colorHex } of nonIndexed) {
+    if (!geo.getAttribute('normal')) geo.computeVertexNormals();
+    const p = geo.getAttribute('position');
+    const n = geo.getAttribute('normal');
+    tmpCol.setHex(colorHex);
+    const cr = Number.isFinite(tmpCol.r) ? tmpCol.r : 1;
+    const cg = Number.isFinite(tmpCol.g) ? tmpCol.g : 1;
+    const cb = Number.isFinite(tmpCol.b) ? tmpCol.b : 1;
+
+    for (let i = 0; i < p.count; i++) {
+      const idx = (offset + i) * 3;
+      const px = p.getX(i);
+      const py = p.getY(i);
+      const pz = p.getZ(i);
+      posArr[idx] = Number.isFinite(px) ? px : 0;
+      posArr[idx + 1] = Number.isFinite(py) ? py : 0;
+      posArr[idx + 2] = Number.isFinite(pz) ? pz : 0;
+
+      let nx = n.getX(i);
+      let ny = n.getY(i);
+      let nz = n.getZ(i);
+      const lenSq = nx * nx + ny * ny + nz * nz;
+      if (Number.isFinite(lenSq) && lenSq > 1e-10) {
+        const inv = 1 / Math.sqrt(lenSq);
+        nx *= inv;
+        ny *= inv;
+        nz *= inv;
+      } else {
+        nx = 0;
+        ny = 1;
+        nz = 0;
+      }
+      normArr[idx] = nx;
+      normArr[idx + 1] = ny;
+      normArr[idx + 2] = nz;
+
+      colArr[idx] = cr;
+      colArr[idx + 1] = cg;
+      colArr[idx + 2] = cb;
+    }
+    offset += p.count;
+    geo.dispose();
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(normArr, 3));
+  merged.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
+  merged.computeBoundingBox();
+  merged.computeBoundingSphere();
+  return merged;
+}
+
+/** Builds a clean box strut spanning from (x1,y1,z1) to (x2,y2,z2) with finite unit normals. */
+function makeStrutGeometry(
+  x1: number,
+  y1: number,
+  z1: number,
+  x2: number,
+  y2: number,
+  z2: number,
+  thickness: number,
+  depth = thickness,
+): THREE.BufferGeometry {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const dz = z2 - z1;
+  const len = Math.hypot(dx, dy, dz);
+  const geo = new THREE.BoxGeometry(thickness, Math.max(0.004, len), depth);
+  if (len > 1e-6) {
+    const dir = new THREE.Vector3(dx / len, dy / len, dz / len);
+    const quat = new THREE.Quaternion();
+    if (dir.y < -0.9999) {
+      quat.setFromAxisAngle(X_AXIS, Math.PI);
+    } else {
+      quat.setFromUnitVectors(UP_Y, dir);
+    }
+    geo.applyQuaternion(quat);
+  }
+  geo.translate((x1 + x2) * 0.5, (y1 + y2) * 0.5, (z1 + z2) * 0.5);
+  return geo;
+}
 
 function hash2(a: number, b: number): number {
   const s = Math.sin(a * 127.1 + b * 311.7) * 43758.5453123;
@@ -882,6 +1086,235 @@ function buildFishGeometry(): THREE.BufferGeometry {
   return mergeSimpleGeometries([body, tail]);
 }
 
+/** Crisp low-profile hexagonal ground ring rotated flat on XZ (non-indexed, finite unit normals). */
+function buildDepositRarityRingGeometry(): THREE.BufferGeometry {
+  const ring = new THREE.RingGeometry(0.19, 0.235, 6);
+  ring.rotateX(-Math.PI / 2);
+  return sanitizeGeometry(ring);
+}
+
+/**
+ * Stylized timber-and-steel mining derrick / A-frame gantry (~0.25 tall, grounded at y = 0)
+ * straddling upgraded ore/stone/salt/clay/coal/iron/copper/gold/quartz/oil/starmetal tiles.
+ */
+function buildRarityMineFrameGeometry(): THREE.BufferGeometry {
+  const parts: ColoredGeoPart[] = [];
+  const timberHex = 0xc8a47e;
+  const steelHex = 0xdbeafe;
+  const accentHex = 0xffffff;
+
+  // 4 grounded corner stone/steel footings straddling the deposit center
+  for (const sx of [-0.125, 0.125]) {
+    for (const sz of [-0.085, 0.085]) {
+      const foot = new THREE.BoxGeometry(0.034, 0.022, 0.034);
+      foot.translate(sx, 0.011, sz);
+      parts.push({ geo: foot, colorHex: steelHex });
+    }
+  }
+
+  // 4 inclined timber A-frame derrick legs rising to the upper gantry crown
+  const legCorners: readonly [number, number, number, number][] = [
+    [-0.122, -0.082, -0.048, -0.032],
+    [0.122, -0.082, 0.048, -0.032],
+    [-0.122, 0.082, -0.048, 0.032],
+    [0.122, 0.082, 0.048, 0.032],
+  ];
+  for (const [bx, bz, tx, tz] of legCorners) {
+    parts.push({
+      geo: makeStrutGeometry(bx, 0.012, bz, tx, 0.206, tz, 0.016),
+      colorHex: timberHex,
+    });
+  }
+
+  // Mid-height horizontal tie beams & diagonal cross-braces on left & right A-frames
+  for (const side of [-1, 1]) {
+    parts.push({
+      geo: makeStrutGeometry(side * 0.086, 0.108, -0.058, side * 0.086, 0.108, 0.058, 0.012),
+      colorHex: timberHex,
+    });
+    parts.push({
+      geo: makeStrutGeometry(side * 0.112, 0.036, -0.075, side * 0.062, 0.174, 0.042, 0.01),
+      colorHex: timberHex,
+    });
+    parts.push({
+      geo: makeStrutGeometry(side * 0.112, 0.036, 0.075, side * 0.062, 0.174, -0.042, 0.01),
+      colorHex: timberHex,
+    });
+  }
+
+  // Upper horizontal gantry tie beams & steel platform deck
+  parts.push({
+    geo: makeStrutGeometry(-0.086, 0.108, -0.058, 0.086, 0.108, -0.058, 0.011),
+    colorHex: timberHex,
+  });
+  parts.push({
+    geo: makeStrutGeometry(-0.086, 0.108, 0.058, 0.086, 0.108, 0.058, 0.011),
+    colorHex: timberHex,
+  });
+
+  const deck = new THREE.BoxGeometry(0.132, 0.018, 0.086);
+  deck.translate(0, 0.205, 0);
+  parts.push({ geo: deck, colorHex: steelHex });
+
+  // Steel pulley supports + spinning-style hoist wheel & short cable
+  for (const sz of [-0.022, 0.022]) {
+    const bracket = new THREE.BoxGeometry(0.014, 0.044, 0.012);
+    bracket.translate(0, 0.228, sz);
+    parts.push({ geo: bracket, colorHex: steelHex });
+  }
+  const wheel = new THREE.TorusGeometry(0.028, 0.0075, 6, 12);
+  wheel.translate(0, 0.236, 0);
+  parts.push({ geo: wheel, colorHex: accentHex });
+
+  const axle = new THREE.CylinderGeometry(0.007, 0.007, 0.056, 6);
+  axle.rotateX(Math.PI / 2);
+  axle.translate(0, 0.236, 0);
+  parts.push({ geo: axle, colorHex: steelHex });
+
+  const cable = new THREE.CylinderGeometry(0.004, 0.004, 0.095, 5);
+  cable.translate(0, 0.172, 0);
+  parts.push({ geo: cable, colorHex: steelHex });
+
+  return mergeColoredGeometries(parts);
+}
+
+/**
+ * Sculpted stone & crystal vitality obelisk-arch (~0.26 tall, grounded at y = 0)
+ * framing upgraded forest, berries, herbs, fiber & freshwater deposits.
+ */
+function buildRarityNatureCrownGeometry(): THREE.BufferGeometry {
+  const parts: ColoredGeoPart[] = [];
+  const stoneHex = 0xe2e8f0;
+  const trimStoneHex = 0xcbd5e1;
+  const crystalAccentHex = 0xffffff;
+
+  // Twin carved stone obelisk pillars straddling the deposit
+  for (const side of [-1, 1]) {
+    const x = side * 0.132;
+    const plinth = new THREE.BoxGeometry(0.054, 0.024, 0.054);
+    plinth.translate(x, 0.012, 0);
+    parts.push({ geo: plinth, colorHex: trimStoneHex });
+
+    const pillar = new THREE.CylinderGeometry(0.017, 0.024, 0.172, 6);
+    pillar.translate(x, 0.106, 0);
+    parts.push({ geo: pillar, colorHex: stoneHex });
+
+    const capital = new THREE.BoxGeometry(0.044, 0.018, 0.044);
+    capital.translate(x, 0.196, 0);
+    parts.push({ geo: capital, colorHex: crystalAccentHex });
+
+    // Flanking ground vitality shards
+    for (const sz of [-0.056, 0.056]) {
+      const shard = new THREE.OctahedronGeometry(0.017, 0);
+      shard.scale(0.65, 1.55, 0.65);
+      shard.rotateZ(side * -0.2);
+      shard.translate(side * 0.108, 0.028, sz);
+      parts.push({ geo: shard, colorHex: crystalAccentHex });
+    }
+
+    // Graceful two-segment stone arch rising to the keystone
+    parts.push({
+      geo: makeStrutGeometry(x, 0.198, 0, side * 0.058, 0.244, 0, 0.022, 0.028),
+      colorHex: stoneHex,
+    });
+    parts.push({
+      geo: makeStrutGeometry(side * 0.058, 0.244, 0, 0, 0.258, 0, 0.022, 0.028),
+      colorHex: stoneHex,
+    });
+  }
+
+  // Carved shrine keystone crowning the arch
+  const keystone = new THREE.OctahedronGeometry(0.028, 0);
+  keystone.scale(1.15, 0.85, 0.85);
+  keystone.translate(0, 0.258, 0);
+  parts.push({ geo: keystone, colorHex: crystalAccentHex });
+
+  return mergeColoredGeometries(parts);
+}
+
+/**
+ * Ornate timber-and-gold pastoral archway / royal enclosure & pennant banners (~0.245 tall, grounded at y = 0)
+ * framing upgraded cattle, sheep, horses, wild_game, bees & fish deposits.
+ */
+function buildRarityHerdBannerGeometry(): THREE.BufferGeometry {
+  const parts: ColoredGeoPart[] = [];
+  const timberHex = 0xc89f72;
+  const stoneBaseHex = 0xdbeafe;
+  const bannerAccentHex = 0xffffff;
+
+  for (const side of [-1, 1]) {
+    const x = side * 0.135;
+
+    // Grounded stone footing & carved timber archway post
+    const plinth = new THREE.BoxGeometry(0.04, 0.02, 0.04);
+    plinth.translate(x, 0.01, 0);
+    parts.push({ geo: plinth, colorHex: stoneBaseHex });
+
+    const post = new THREE.CylinderGeometry(0.013, 0.017, 0.21, 6);
+    post.translate(x, 0.115, 0);
+    parts.push({ geo: post, colorHex: timberHex });
+
+    // Ornate finial spire atop each main post
+    const finial = new THREE.OctahedronGeometry(0.02, 0);
+    finial.scale(0.85, 1.25, 0.85);
+    finial.translate(x, 0.234, 0);
+    parts.push({ geo: finial, colorHex: bannerAccentHex });
+
+    // Royal hanging pennant banner tucked cleanly beneath the crossbeam
+    const bannerX = side * 0.086;
+    const bannerBody = new THREE.BoxGeometry(0.032, 0.056, 0.008);
+    bannerBody.translate(bannerX, 0.158, 0);
+    parts.push({ geo: bannerBody, colorHex: bannerAccentHex });
+
+    const bannerTip = new THREE.ConeGeometry(0.018, 0.024, 4);
+    bannerTip.rotateX(Math.PI);
+    bannerTip.rotateY(Math.PI / 4);
+    bannerTip.scale(1.0, 1.0, 0.35);
+    bannerTip.translate(bannerX, 0.118, 0);
+    parts.push({ geo: bannerTip, colorHex: bannerAccentHex });
+
+    // Flanking low royal enclosure wing posts & horizontal rails
+    for (const sz of [-0.092, 0.092]) {
+      const wingPost = new THREE.CylinderGeometry(0.009, 0.011, 0.072, 5);
+      wingPost.translate(x, 0.036, sz);
+      parts.push({ geo: wingPost, colorHex: timberHex });
+
+      parts.push({
+        geo: makeStrutGeometry(x, 0.052, 0, x, 0.052, sz, 0.01, 0.01),
+        colorHex: timberHex,
+      });
+      parts.push({
+        geo: makeStrutGeometry(x, 0.026, 0, x, 0.026, sz, 0.008, 0.008),
+        colorHex: timberHex,
+      });
+    }
+  }
+
+  // Ornate overhead timber crossbeam & gold/rarity ridge crest
+  const lintel = new THREE.BoxGeometry(0.312, 0.022, 0.024);
+  lintel.translate(0, 0.196, 0);
+  parts.push({ geo: lintel, colorHex: timberHex });
+
+  const ridge = new THREE.BoxGeometry(0.278, 0.014, 0.016);
+  ridge.translate(0, 0.214, 0);
+  parts.push({ geo: ridge, colorHex: bannerAccentHex });
+
+  // Central heraldic crest medallion
+  const crest = new THREE.OctahedronGeometry(0.028, 0);
+  crest.scale(1.15, 1.15, 0.48);
+  crest.translate(0, 0.228, 0);
+  parts.push({ geo: crest, colorHex: bannerAccentHex });
+
+  return mergeColoredGeometries(parts);
+}
+
+/** Multifaceted floating crystal prism for upgraded nature shrines & Tier 4–5 legendary crests. */
+function buildRarityCrownCrystalGeometry(): THREE.BufferGeometry {
+  const prism = new THREE.OctahedronGeometry(0.032, 0);
+  prism.scale(0.72, 1.52, 0.72);
+  return sanitizeGeometry(prism);
+}
+
 /**
  * High-performance InstancedMesh Mini-Diorama renderer:
  * - Chibi Citizens (colorful bodies, cream/tan heads, lively walk bounce, carry bundles,
@@ -902,6 +1335,9 @@ export class DioramaRenderer {
   private helium3Mesh!: THREE.InstancedMesh;
   private titaniumMesh!: THREE.InstancedMesh;
   private helium3Mat!: THREE.MeshStandardMaterial;
+  private offworldRarityRingMesh!: THREE.InstancedMesh;
+  private offworldRarityGlowRingMesh!: THREE.InstancedMesh;
+  private offworldMineFrameMesh!: THREE.InstancedMesh;
   // Phase 6B: Xeno-Ruins (offworldGroup)
   private xenoObeliskMesh!: THREE.InstancedMesh;
   private xenoCrystalMesh!: THREE.InstancedMesh;
@@ -996,6 +1432,20 @@ export class DioramaRenderer {
   private readonly beehivePostMesh: THREE.InstancedMesh;
   private readonly beehiveSkepMesh: THREE.InstancedMesh;
   private readonly fishMesh: THREE.InstancedMesh;
+
+  // Deposit Rarity Upgrade Tiers (Stufe 1–5 Rings, Tier 3–5 Structures & Floating Crystal Crowns)
+  private readonly depositRarityRingGeo: THREE.BufferGeometry;
+  private readonly depositRarityRingMat: THREE.MeshStandardMaterial;
+  private readonly depositRarityGlowRingMat: THREE.MeshStandardMaterial;
+  private readonly rarityMineFrameGeo: THREE.BufferGeometry;
+  private readonly rarityStructureMat: THREE.MeshStandardMaterial;
+  private readonly depositRarityRingMesh: THREE.InstancedMesh;
+  private readonly depositRarityGlowRingMesh: THREE.InstancedMesh;
+  private readonly rarityMineFrameMesh: THREE.InstancedMesh;
+  private readonly rarityNatureCrownMesh: THREE.InstancedMesh;
+  private readonly rarityHerdBannerMesh: THREE.InstancedMesh;
+  private readonly rarityCrownCrystalMesh: THREE.InstancedMesh;
+  private readonly rarityCrownCrystalMat: THREE.MeshStandardMaterial;
 
   // Settlement Buildings (All 6 Epochs)
   private readonly campfireBaseMesh: THREE.InstancedMesh;
@@ -1094,6 +1544,15 @@ export class DioramaRenderer {
     scale: number;
     seed: number;
   }[] = [];
+  private rarityCrystalTransforms: {
+    pos: THREE.Vector3;
+    quat: THREE.Quaternion;
+    baseLiftY: number;
+    scale: number;
+    color: THREE.Color;
+    isHighTier: boolean;
+    seed: number;
+  }[] = [];
 
   // Reusable scratch objects
   private readonly dummy = new THREE.Object3D();
@@ -1127,6 +1586,50 @@ export class DioramaRenderer {
     this.engine = engine;
     this.root.add(this.homeGroup);
     this.root.add(this.offworldGroup);
+
+    // Shared 3D Rarity Ring & Structural Upgrade assets (used on both Home & Off-World bodies)
+    this.depositRarityRingGeo = this.trackGeo(buildDepositRarityRingGeometry());
+    this.depositRarityRingMat = this.trackMat(
+      tintEmissiveByInstanceColor(
+        new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          emissive: 0xffffff,
+          emissiveIntensity: 0.35,
+          roughness: 0.35,
+          metalness: 0.16,
+          side: THREE.DoubleSide,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -1,
+        }),
+      ),
+    );
+    this.depositRarityGlowRingMat = this.trackMat(
+      tintEmissiveByInstanceColor(
+        new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          emissive: 0xffffff,
+          emissiveIntensity: 1.35,
+          roughness: 0.22,
+          metalness: 0.2,
+          toneMapped: false,
+          side: THREE.DoubleSide,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -1,
+        }),
+      ),
+    );
+    this.rarityMineFrameGeo = this.trackGeo(buildRarityMineFrameGeometry());
+    this.rarityStructureMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        roughness: 0.44,
+        metalness: 0.32,
+      }),
+    );
+
     this.buildOffworldMeshes();
 
     // --- 1. Chibi Citizens (sculpted gender/age bodies, heads, eyes, hairstyles, headgear & role tools) ---
@@ -1389,7 +1892,7 @@ export class DioramaRenderer {
 
     const berryGeo = this.trackGeo(new THREE.SphereGeometry(0.015, 5, 5));
     const berryMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0xf43f5e, emissive: 0x4c0519, roughness: 0.45 }),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0x4c0519, roughness: 0.45 }),
     );
     this.berryDotMesh = this.makeInstanced(berryGeo, berryMat, MAX_BERRIES);
 
@@ -1422,7 +1925,7 @@ export class DioramaRenderer {
     const freshwaterGeo = this.trackGeo(buildFreshwaterSpringGeometry());
     const freshwaterMat = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0x38bdf8,
+        color: 0xffffff,
         emissive: 0x0284c7,
         emissiveIntensity: 0.52,
         roughness: 0.12,
@@ -1440,7 +1943,7 @@ export class DioramaRenderer {
     const saltPanGeo = this.trackGeo(buildSaltPanGeometry());
     const saltPanMat = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0xf8fafc,
+        color: 0xffffff,
         emissive: 0x94a3b8,
         emissiveIntensity: 0.24,
         roughness: 0.22,
@@ -1451,7 +1954,7 @@ export class DioramaRenderer {
 
     const clayMoundGeo = this.trackGeo(buildClayMoundGeometry());
     const clayMoundMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0xc26d3a, roughness: 0.88, metalness: 0.04 }),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88, metalness: 0.04 }),
     );
     this.clayMoundMesh = this.makeInstanced(clayMoundGeo, clayMoundMat, MAX_CLAY_MOUNDS);
 
@@ -1472,7 +1975,7 @@ export class DioramaRenderer {
     const oilPoolGeo = this.trackGeo(buildOilPoolGeometry());
     const oilPoolMat = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0x1e1b4b,
+        color: 0xffffff,
         emissive: 0x312e81,
         emissiveIntensity: 0.36,
         roughness: 0.08,
@@ -1514,7 +2017,7 @@ export class DioramaRenderer {
     const beehiveSkepGeo = this.trackGeo(buildBeehiveSkepGeometry());
     const beehiveSkepMat = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0xfacc15,
+        color: 0xffffff,
         emissive: 0x854d0e,
         emissiveIntensity: 0.3,
         roughness: 0.62,
@@ -1525,7 +2028,7 @@ export class DioramaRenderer {
     const fishGeo = this.trackGeo(buildFishGeometry());
     const fishMat = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0x67e8f9,
+        color: 0xffffff,
         emissive: 0x0891b2,
         emissiveIntensity: 0.45,
         roughness: 0.22,
@@ -1533,6 +2036,56 @@ export class DioramaRenderer {
       }),
     );
     this.fishMesh = this.makeInstanced(fishGeo, fishMat, MAX_FISH);
+
+    // --- 2b. Deposit Rarity Tiers (Stufe 1–5 3D Hex Rings & Tier 3–5 Structural Upgrade Models) ---
+    this.depositRarityRingMesh = this.makeInstanced(
+      this.depositRarityRingGeo,
+      this.depositRarityRingMat,
+      MAX_RARITY_RINGS,
+    );
+    this.depositRarityRingMesh.renderOrder = 6;
+
+    this.depositRarityGlowRingMesh = this.makeInstanced(
+      this.depositRarityRingGeo,
+      this.depositRarityGlowRingMat,
+      MAX_RARITY_RINGS,
+    );
+    this.depositRarityGlowRingMesh.renderOrder = 7;
+
+    this.rarityMineFrameMesh = this.makeInstanced(
+      this.rarityMineFrameGeo,
+      this.rarityStructureMat,
+      MAX_RARITY_STRUCTURES,
+    );
+    this.rarityNatureCrownMesh = this.makeInstanced(
+      this.trackGeo(buildRarityNatureCrownGeometry()),
+      this.rarityStructureMat,
+      MAX_RARITY_STRUCTURES,
+    );
+    this.rarityHerdBannerMesh = this.makeInstanced(
+      this.trackGeo(buildRarityHerdBannerGeometry()),
+      this.rarityStructureMat,
+      MAX_RARITY_STRUCTURES,
+    );
+
+    const rarityCrystalGeo = this.trackGeo(buildRarityCrownCrystalGeometry());
+    this.rarityCrownCrystalMat = this.trackMat(
+      tintEmissiveByInstanceColor(
+        new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          emissive: 0xffffff,
+          emissiveIntensity: 1.35,
+          roughness: 0.16,
+          metalness: 0.22,
+          toneMapped: false,
+        }),
+      ),
+    );
+    this.rarityCrownCrystalMesh = this.makeInstanced(
+      rarityCrystalGeo,
+      this.rarityCrownCrystalMat,
+      MAX_RARITY_STRUCTURES,
+    );
 
     // --- 3. Settlement Buildings ---
     const cfBaseGeo = this.trackGeo(new THREE.TorusGeometry(0.056, 0.016, 5, 8));
@@ -2038,6 +2591,9 @@ export class DioramaRenderer {
       this.monumentMesh,
       this.crashedShipHullMesh,
       this.ruinStoneMesh,
+      this.rarityMineFrameMesh,
+      this.rarityNatureCrownMesh,
+      this.rarityHerdBannerMesh,
     ]) {
       shadowCaster.castShadow = true;
       shadowCaster.receiveShadow = true;
@@ -2067,6 +2623,10 @@ export class DioramaRenderer {
   }
 
   public update(elapsedTime: number, tilesChanged: boolean): void {
+    // Gentle HDR shimmer pulse on Tier 4–5 rarity rings & floating crown crystals (shared across home & offworld)
+    this.depositRarityGlowRingMat.emissiveIntensity = 1.32 + Math.sin(elapsedTime * 2.8) * 0.14;
+    this.rarityCrownCrystalMat.emissiveIntensity = 1.32 + Math.sin(elapsedTime * 3.2 + 0.7) * 0.16;
+
     if (this.syncActiveBodyGroups()) {
       // Gentle glow pulse on the Helium-3 vents; the home simulation keeps running unseen
       this.helium3Mat.emissiveIntensity = 1.1 + Math.sin(elapsedTime * 2.4) * 0.35;
@@ -2160,7 +2720,7 @@ export class DioramaRenderer {
     crystalGeo.translate(0, 0.1, 0);
     this.helium3Mat = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0x67e8f9,
+        color: 0xffffff,
         emissive: 0x22d3ee,
         emissiveIntensity: 1.2,
         roughness: 0.2,
@@ -2173,9 +2733,27 @@ export class DioramaRenderer {
     outcropGeo.scale(1, 0.7, 1);
     outcropGeo.translate(0, 0.04, 0);
     const titaniumMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0xc7d2fe, roughness: 0.28, metalness: 0.85 }),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.28, metalness: 0.85 }),
     );
     this.titaniumMesh = new THREE.InstancedMesh(outcropGeo, titaniumMat, MAX_TITANIUM_OUTCROPS);
+
+    this.offworldRarityRingMesh = new THREE.InstancedMesh(
+      this.depositRarityRingGeo,
+      this.depositRarityRingMat,
+      MAX_OFFWORLD_RARITY,
+    );
+    this.offworldRarityRingMesh.renderOrder = 6;
+    this.offworldRarityGlowRingMesh = new THREE.InstancedMesh(
+      this.depositRarityRingGeo,
+      this.depositRarityGlowRingMat,
+      MAX_OFFWORLD_RARITY,
+    );
+    this.offworldRarityGlowRingMesh.renderOrder = 7;
+    this.offworldMineFrameMesh = new THREE.InstancedMesh(
+      this.rarityMineFrameGeo,
+      this.rarityStructureMat,
+      MAX_OFFWORLD_RARITY,
+    );
 
     // Phase 6B: Xeno-Ruins — dark tapered obelisks with emerald glyph glow + floating relic crystals
     const obeliskGeo = this.trackGeo(new THREE.CylinderGeometry(0.022, 0.05, 0.36, 4, 1));
@@ -2297,6 +2875,9 @@ export class DioramaRenderer {
     for (const mesh of [
       this.helium3Mesh,
       this.titaniumMesh,
+      this.offworldRarityRingMesh,
+      this.offworldRarityGlowRingMesh,
+      this.offworldMineFrameMesh,
       this.xenoObeliskMesh,
       this.xenoCrystalMesh,
       this.colonyDomeShellMesh,
@@ -2311,7 +2892,10 @@ export class DioramaRenderer {
     ]) {
       mesh.count = 0;
       mesh.frustumCulled = false;
-      mesh.castShadow = mesh !== this.colonyDomeShellMesh;
+      mesh.castShadow =
+        mesh !== this.colonyDomeShellMesh &&
+        mesh !== this.offworldRarityRingMesh &&
+        mesh !== this.offworldRarityGlowRingMesh;
       mesh.receiveShadow = true;
       this.instancedMeshes.push(mesh);
       this.offworldGroup.add(mesh);
@@ -2344,38 +2928,113 @@ export class DioramaRenderer {
     this.lastOffworldSignature = this.computeOffworldSignature();
     let heIdx = 0;
     let tiIdx = 0;
+    let offRingIdx = 0;
+    let offGlowRingIdx = 0;
+    let offMineIdx = 0;
     for (const tile of this.engine.getActiveTiles()) {
       if (tile.resource === 'none') continue;
       const isExhausted = tile.resourceAmount <= 0;
+      const rarity = isExhausted ? 0 : getTileDepositRarity(tile);
+      const rarityScale = isExhausted ? 1 : RARITY_SCALE_MULT[rarity];
       const h = tile.id * 7.31;
-      if (!isExhausted && (tile.resource === 'helium3' || tile.resource === 'crystal')) {
+      if (
+        !isExhausted &&
+        (tile.resource === 'helium3' ||
+          tile.resource === 'crystal' ||
+          tile.resource === 'water_ice' ||
+          tile.resource === 'dark_crystal' ||
+          tile.resource === 'exotic_matter')
+      ) {
+        const baseHex =
+          tile.resource === 'water_ice'
+            ? 0xe0f2fe
+            : tile.resource === 'dark_crystal'
+              ? 0x6366f1
+              : tile.resource === 'exotic_matter'
+                ? 0xd946ef
+                : 0x67e8f9;
         const n = 3 + (tile.id % 3);
         for (let k = 0; k < n && heIdx < MAX_HELIUM3_CRYSTALS; k++) {
           const a = h + (k / n) * Math.PI * 2;
           const d = k === 0 ? 0 : 0.14 + (k % 2) * 0.06;
-          const sc = k === 0 ? 1.35 : 0.75 + ((tile.id + k) % 4) * 0.12;
+          const sc = (k === 0 ? 1.35 : 0.75 + ((tile.id + k) % 4) * 0.12) * rarityScale;
           this.placeOnTile(tile, Math.cos(a) * d, Math.sin(a) * d, a, sc, sc, sc);
-          this.helium3Mesh.setMatrixAt(heIdx++, this.dummy.matrix);
+          this.helium3Mesh.setMatrixAt(heIdx, this.dummy.matrix);
+          this.tmpColor.setHex(baseHex);
+          if (rarity >= 2) {
+            this.tmpColor.lerp(this.tmpColorB.setHex(RARITY_COLORS[rarity]), 0.34);
+          }
+          this.helium3Mesh.setColorAt(heIdx, this.tmpColor);
+          heIdx++;
         }
       } else if (
         tile.resource === 'lunar_titanium' ||
         tile.resource === 'starmetal' ||
         tile.resource === 'iron' ||
-        (isExhausted && (tile.resource === 'helium3' || tile.resource === 'crystal'))
+        tile.resource === 'xeno_relic' ||
+        (isExhausted &&
+          (tile.resource === 'helium3' ||
+            tile.resource === 'crystal' ||
+            tile.resource === 'water_ice' ||
+            tile.resource === 'dark_crystal' ||
+            tile.resource === 'exotic_matter'))
       ) {
+        const baseHex = isExhausted
+          ? 0x475569
+          : tile.resource === 'starmetal'
+            ? 0xe879f9
+            : tile.resource === 'xeno_relic'
+              ? 0x34d399
+              : 0xc7d2fe;
         const n = isExhausted ? 2 : 3 + (tile.id % 2);
-        const scaleMult = isExhausted ? 0.55 : 1;
+        const scaleMult = isExhausted ? 0.55 : rarityScale;
         for (let k = 0; k < n && tiIdx < MAX_TITANIUM_OUTCROPS; k++) {
           const a = h + (k / n) * Math.PI * 2;
           const d = 0.1 + (k % 3) * 0.06;
           const sc = (0.8 + ((tile.id + k) % 3) * 0.22) * scaleMult;
           this.placeOnTile(tile, Math.cos(a) * d, Math.sin(a) * d, a * 1.7, sc, sc * 0.9, sc);
-          this.titaniumMesh.setMatrixAt(tiIdx++, this.dummy.matrix);
+          this.titaniumMesh.setMatrixAt(tiIdx, this.dummy.matrix);
+          this.tmpColor.setHex(baseHex);
+          if (!isExhausted && rarity >= 2) {
+            this.tmpColor.lerp(this.tmpColorB.setHex(RARITY_COLORS[rarity]), 0.32);
+          }
+          this.titaniumMesh.setColorAt(tiIdx, this.tmpColor);
+          tiIdx++;
+        }
+      }
+
+      if (!isExhausted && rarity >= 1) {
+        const rarityHex = RARITY_COLORS[rarity];
+        const ringSc = 1.0 + (rarity - 1) * 0.03;
+        this.placeOnTile(tile, 0, 0, 0, ringSc, 1, ringSc, 0.014);
+        this.tmpColor.setHex(rarityHex);
+        if (rarity <= 3 && offRingIdx < MAX_OFFWORLD_RARITY) {
+          this.offworldRarityRingMesh.setMatrixAt(offRingIdx, this.dummy.matrix);
+          this.offworldRarityRingMesh.setColorAt(offRingIdx, this.tmpColor);
+          offRingIdx++;
+        } else if (rarity >= 4 && offGlowRingIdx < MAX_OFFWORLD_RARITY) {
+          this.offworldRarityGlowRingMesh.setMatrixAt(offGlowRingIdx, this.dummy.matrix);
+          this.offworldRarityGlowRingMesh.setColorAt(offGlowRingIdx, this.tmpColor);
+          offGlowRingIdx++;
+        }
+
+        if (rarity >= 3 && offMineIdx < MAX_OFFWORLD_RARITY) {
+          const structSc = getRarityStructureScale(rarity);
+          const yaw = hash2(tile.id, 307) * Math.PI * 2;
+          this.placeOnTile(tile, 0, 0, yaw, structSc, structSc, structSc, 0);
+          const tintMix = rarity === 3 ? 0.48 : rarity === 4 ? 0.58 : 0.65;
+          this.tmpColor.setHex(0xffffff).lerp(this.tmpColorB.setHex(rarityHex), tintMix);
+          this.offworldMineFrameMesh.setMatrixAt(offMineIdx, this.dummy.matrix);
+          this.offworldMineFrameMesh.setColorAt(offMineIdx, this.tmpColor);
+          offMineIdx++;
         }
       }
     }
-    this.finalizeInstanced(this.helium3Mesh, heIdx);
-    this.finalizeInstanced(this.titaniumMesh, tiIdx);
+    this.finalizeInstanced(this.helium3Mesh, heIdx, true);
+    this.finalizeInstanced(this.titaniumMesh, tiIdx, true);
+    this.finalizeInstanced(this.offworldRarityRingMesh, offRingIdx, true);
+    this.finalizeInstanced(this.offworldRarityGlowRingMesh, offGlowRingIdx, true);
+    this.finalizeInstanced(this.offworldMineFrameMesh, offMineIdx, true);
     this.rebuildXenoRuinProps();
     this.rebuildColonyProps();
   }
@@ -2443,7 +3102,11 @@ export class DioramaRenderer {
     }
     let deposits = 0;
     for (const t of this.engine.getActiveTiles()) {
-      if (t.resource !== 'none') deposits += t.id * 3 + t.resource.length + (t.resourceAmount > 0 ? 1 : 97);
+      if (t.resource !== 'none') {
+        const rarity = getTileDepositRarity(t);
+        deposits +=
+          t.id * 3 + t.resource.length + (t.resourceAmount > 0 ? 1 : 97) + rarity * (t.id + 11) * 19;
+      }
     }
     return `${sig}|${deposits}`;
   }
@@ -2669,10 +3332,12 @@ export class DioramaRenderer {
       const t = tiles[i];
       if (t.resource !== 'none') {
         const activeFlag = t.resourceAmount > 0 ? 1 : 2;
+        const rarity = getTileDepositRarity(t);
         const code =
           t.resource.charCodeAt(0) +
           (t.resource.length > 2 ? t.resource.charCodeAt(2) * 31 : 0) +
-          activeFlag * 97;
+          activeFlag * 97 +
+          rarity * 521;
         hash = Math.imul(hash ^ ((t.id + 1) * 17 + code), 16777619);
       }
     }
@@ -2791,6 +3456,11 @@ export class DioramaRenderer {
     let crashedShipIdx = 0;
     let meteorCraterIdx = 0;
     let ruinIdx = 0;
+    let rarityRingIdx = 0;
+    let rarityGlowRingIdx = 0;
+    let mineFrameIdx = 0;
+    let natureCrownIdx = 0;
+    let herdBannerIdx = 0;
 
     this.monolithTransforms = [];
     this.volcanoLavaTransforms = [];
@@ -2799,6 +3469,68 @@ export class DioramaRenderer {
     this.herdAnimalTransforms = [];
     this.fishSchoolTransforms = [];
     this.freshwaterTransforms = [];
+    this.rarityCrystalTransforms = [];
+
+    const emitDepositRarityVisuals = (tile: Tile, baseLift: number): void => {
+      const rarity = getTileDepositRarity(tile);
+      if (rarity < 1 || tile.resource === 'none' || tile.resourceAmount <= 0) return;
+
+      const rarityHex = RARITY_COLORS[rarity];
+      const ringSc = 1.0 + (rarity - 1) * 0.03;
+      this.placeOnTile(tile, 0, 0, 0, ringSc, 1, ringSc, baseLift + 0.014);
+      this.tmpColor.setHex(rarityHex);
+      if (rarity <= 3 && rarityRingIdx < MAX_RARITY_RINGS) {
+        this.depositRarityRingMesh.setMatrixAt(rarityRingIdx, this.dummy.matrix);
+        this.depositRarityRingMesh.setColorAt(rarityRingIdx, this.tmpColor);
+        rarityRingIdx++;
+      } else if (rarity >= 4 && rarityGlowRingIdx < MAX_RARITY_RINGS) {
+        this.depositRarityGlowRingMesh.setMatrixAt(rarityGlowRingIdx, this.dummy.matrix);
+        this.depositRarityGlowRingMesh.setColorAt(rarityGlowRingIdx, this.tmpColor);
+        rarityGlowRingIdx++;
+      }
+
+      if (rarity >= 3) {
+        const structSc = getRarityStructureScale(rarity);
+        const yaw = hash2(tile.id, 307) * Math.PI * 2;
+        this.placeOnTile(tile, 0, 0, yaw, structSc, structSc, structSc, baseLift);
+        const tintMix = rarity === 3 ? 0.48 : rarity === 4 ? 0.58 : 0.65;
+        this.tmpColor.setHex(0xffffff).lerp(this.tmpColorB.setHex(rarityHex), tintMix);
+
+        const kind = getRarityStructureKind(tile.resource);
+        if (kind === 'mine' && mineFrameIdx < MAX_RARITY_STRUCTURES) {
+          this.rarityMineFrameMesh.setMatrixAt(mineFrameIdx, this.dummy.matrix);
+          this.rarityMineFrameMesh.setColorAt(mineFrameIdx, this.tmpColor);
+          mineFrameIdx++;
+        } else if (kind === 'nature' && natureCrownIdx < MAX_RARITY_STRUCTURES) {
+          this.rarityNatureCrownMesh.setMatrixAt(natureCrownIdx, this.dummy.matrix);
+          this.rarityNatureCrownMesh.setColorAt(natureCrownIdx, this.tmpColor);
+          natureCrownIdx++;
+        } else if (kind === 'herd' && herdBannerIdx < MAX_RARITY_STRUCTURES) {
+          this.rarityHerdBannerMesh.setMatrixAt(herdBannerIdx, this.dummy.matrix);
+          this.rarityHerdBannerMesh.setColorAt(herdBannerIdx, this.tmpColor);
+          herdBannerIdx++;
+        }
+
+        // Floating crystal prism atop Plant/Water Shrine Arches (tier 3+) & all Tier 4–5 legendary structures
+        if ((kind === 'nature' || rarity >= 4) && this.rarityCrystalTransforms.length < MAX_RARITY_STRUCTURES) {
+          const crystalColor = new THREE.Color(rarityHex);
+          if (rarity === 3) {
+            // Keep tier 3 shrine prism golden & bright without triggering heavy Tier 4–5 HDR bloom
+            crystalColor.multiplyScalar(0.62);
+          }
+          const liftY = (kind === 'nature' ? 0.312 : 0.298) * structSc;
+          this.rarityCrystalTransforms.push({
+            pos: this.dummy.position.clone(),
+            quat: this.dummy.quaternion.clone(),
+            baseLiftY: liftY,
+            scale: structSc * (rarity >= 5 ? 1.15 : rarity === 4 ? 1.0 : 0.86),
+            color: crystalColor,
+            isHighTier: rarity >= 4,
+            seed: tile.id * 1.23 + rarity * 0.7,
+          });
+        }
+      }
+    };
 
     for (let i = 0; i < tiles.length; i++) {
       const tile = tiles[i];
@@ -2806,6 +3538,8 @@ export class DioramaRenderer {
       // Living fish schools swimming just beneath the surface on active ocean fish tiles
       if (tile.isWater) {
         if (tile.resource === 'fish' && tile.resourceAmount > 0 && fishIdx < MAX_FISH) {
+          const rarity = getTileDepositRarity(tile);
+          const rarityScale = RARITY_SCALE_MULT[rarity];
           this.buildTangentBasis(tile.center);
           const surfaceR = getTileSurfaceRadius(tile, this.getHomeRadius()) + 0.032;
           const centerVec = new THREE.Vector3(tile.center.x, tile.center.y, tile.center.z);
@@ -2816,7 +3550,7 @@ export class DioramaRenderer {
             const orbitR = 0.055 + hash2(tile.id, 130 + f) * 0.065;
             const phase = (f / schoolCount) * Math.PI * 2 + hash2(tile.id, 140 + f) * 0.8;
             const speed = 0.95 + hash2(tile.id, 150 + f) * 0.55;
-            const sc = 0.88 + hash2(tile.id, 160 + f) * 0.32;
+            const sc = (0.88 + hash2(tile.id, 160 + f) * 0.32) * rarityScale;
             this.placeOnTile(
               tile,
               Math.cos(phase) * orbitR,
@@ -2828,6 +3562,11 @@ export class DioramaRenderer {
               0.032,
             );
             this.fishMesh.setMatrixAt(fishIdx, this.dummy.matrix);
+            this.tmpColor.setHex(0x67e8f9);
+            if (rarity >= 2) {
+              this.tmpColor.lerp(this.tmpColorB.setHex(RARITY_COLORS[rarity]), 0.3);
+            }
+            this.fishMesh.setColorAt(fishIdx, this.tmpColor);
             this.fishSchoolTransforms.push({
               tileCenter: centerVec,
               tangentU: uVec,
@@ -2840,6 +3579,7 @@ export class DioramaRenderer {
             });
             fishIdx++;
           }
+          emitDepositRarityVisuals(tile, 0.022);
         }
         continue;
       }
@@ -2905,6 +3645,9 @@ export class DioramaRenderer {
           meteorCraterIdx++;
         }
 
+        const craterRarity = tile.resource === 'starmetal' && tile.resourceAmount > 0 ? getTileDepositRarity(tile) : 0;
+        const craterScale = RARITY_SCALE_MULT[craterRarity];
+
         // Register 4 inner crystal shard slots (animated & hidden automatically when depleted!)
         const shardOffsets: [number, number, number, number, number][] = [
           [0, 0, 1.15, 0.08, 0.05],
@@ -2914,7 +3657,8 @@ export class DioramaRenderer {
         ];
         const baseYaw = hash2(tile.id, 29) * Math.PI * 2;
         for (let s = 0; s < shardOffsets.length && this.starmetalShards.length < MAX_STARMETAL_SHARDS; s++) {
-          const [ou, ov, sc, tiltX, tiltZ] = shardOffsets[s];
+          const [ou, ov, baseSc, tiltX, tiltZ] = shardOffsets[s];
+          const sc = baseSc * craterScale;
           const cosB = Math.cos(baseYaw);
           const sinB = Math.sin(baseYaw);
           const ru = ou * cosB - ov * sinB;
@@ -2932,6 +3676,7 @@ export class DioramaRenderer {
             seed: tile.id * 0.83 + s * 1.7,
           });
         }
+        if (craterRarity >= 1) emitDepositRarityVisuals(tile, 0);
         continue;
       }
 
@@ -2955,6 +3700,9 @@ export class DioramaRenderer {
       const depCat = getDepositCategory(tile.resource);
       if (isExhausted && depCat !== 'ore' && depCat !== 'plant') continue;
 
+      const rarity = isExhausted ? 0 : getTileDepositRarity(tile);
+      const rarityScale = isExhausted ? 1 : RARITY_SCALE_MULT[rarity];
+
       // Forests
       if (tile.resource === 'forest') {
         const count = isExhausted ? 2 : tile.resourceAmount > 45 ? 3 : 2;
@@ -2966,7 +3714,9 @@ export class DioramaRenderer {
           const dist = 0.08 + hash2(tile.id, k + 20) * 0.13;
           const sc = isExhausted
             ? 0.42
-            : (0.72 + hash2(tile.id, k + 30) * 0.42) * (0.65 + (Math.min(100, tile.resourceAmount) / 100) * 0.4);
+            : (0.72 + hash2(tile.id, k + 30) * 0.42) *
+              (0.65 + (Math.min(100, tile.resourceAmount) / 100) * 0.4) *
+              rarityScale;
           this.placeOnTile(tile, Math.cos(angle) * dist, Math.sin(angle) * dist, angle, sc, sc, sc);
           this.treeTrunkMesh.setMatrixAt(treeIdx, this.dummy.matrix);
           this.treeCanopyMesh.setMatrixAt(treeIdx, this.dummy.matrix);
@@ -2980,6 +3730,9 @@ export class DioramaRenderer {
           } else {
             this.tmpColor.setHex(k % 2 === 0 ? 0x267346 : 0x389654);
           }
+          if (!isExhausted && rarity >= 2) {
+            this.tmpColor.lerp(this.tmpColorB.setHex(RARITY_COLORS[rarity]), 0.18 + (rarity - 2) * 0.05);
+          }
           this.treeCanopyMesh.setColorAt(treeIdx, this.tmpColor);
           treeIdx++;
         }
@@ -2988,10 +3741,15 @@ export class DioramaRenderer {
       // Sparkling Freshwater Spring
       else if (tile.resource === 'freshwater') {
         if (freshwaterIdx < MAX_FRESHWATER) {
-          const sc = 0.92 + hash2(tile.id, 101) * 0.22;
+          const sc = (0.92 + hash2(tile.id, 101) * 0.22) * rarityScale;
           const yaw = hash2(tile.id, 102) * Math.PI * 2;
           this.placeOnTile(tile, 0, 0, yaw, sc, sc, sc, 0.004);
           this.freshwaterSpringMesh.setMatrixAt(freshwaterIdx, this.dummy.matrix);
+          this.tmpColor.setHex(0x38bdf8);
+          if (rarity >= 2) {
+            this.tmpColor.lerp(this.tmpColorB.setHex(RARITY_COLORS[rarity]), 0.26);
+          }
+          this.freshwaterSpringMesh.setColorAt(freshwaterIdx, this.tmpColor);
           this.freshwaterTransforms.push({
             pos: this.dummy.position.clone(),
             quat: this.dummy.quaternion.clone(),
@@ -3008,7 +3766,7 @@ export class DioramaRenderer {
         for (let k = 0; k < count && bushIdx < MAX_BUSHES; k++) {
           const angle = k * Math.PI + hash2(tile.id, k + 40) * 1.4;
           const dist = 0.07 + hash2(tile.id, k + 45) * 0.09;
-          const sc = isExhausted ? 0.42 : 0.85 + hash2(tile.id, k + 50) * 0.3;
+          const sc = isExhausted ? 0.42 : (0.85 + hash2(tile.id, k + 50) * 0.3) * rarityScale;
           const ox = Math.cos(angle) * dist;
           const oz = Math.sin(angle) * dist;
           this.placeOnTile(tile, ox, oz, angle, sc, sc, sc);
@@ -3016,13 +3774,18 @@ export class DioramaRenderer {
           bushIdx++;
 
           if (!isExhausted) {
-            // Add 3 tiny red berries perched on each bush
+            // Add 3 tiny red berries perched on each bush (enriched toward rarity aura on tier 2+)
             for (let b = 0; b < 3 && berryIdx < MAX_BERRIES; b++) {
               const ba = b * 2.1 + k;
               const bx = ox + Math.cos(ba) * 0.048 * sc;
               const bz = oz + Math.sin(ba) * 0.048 * sc;
               this.placeOnTile(tile, bx, bz, 0, sc, sc, sc, 0.068 * sc);
               this.berryDotMesh.setMatrixAt(berryIdx, this.dummy.matrix);
+              this.tmpColor.setHex(0xf43f5e);
+              if (rarity >= 2) {
+                this.tmpColor.lerp(this.tmpColorB.setHex(RARITY_COLORS[rarity]), 0.32);
+              }
+              this.berryDotMesh.setColorAt(berryIdx, this.tmpColor);
               berryIdx++;
             }
           }
@@ -3036,7 +3799,7 @@ export class DioramaRenderer {
         for (let k = 0; k < count && plantTuftIdx < MAX_PLANT_TUFTS; k++) {
           const angle = (k / count) * Math.PI * 2 + hash2(tile.id, k + 110) * 1.1;
           const dist = 0.055 + hash2(tile.id, k + 115) * 0.085;
-          const sc = isExhausted ? 0.42 : 0.85 + hash2(tile.id, k + 120) * 0.35;
+          const sc = isExhausted ? 0.42 : (0.85 + hash2(tile.id, k + 120) * 0.35) * rarityScale;
           this.placeOnTile(
             tile,
             Math.cos(angle) * dist,
@@ -3054,6 +3817,9 @@ export class DioramaRenderer {
           } else {
             this.tmpColor.setHex(k % 2 === 0 ? 0x10b981 : 0x34d399);
           }
+          if (!isExhausted && rarity >= 2) {
+            this.tmpColor.lerp(this.tmpColorB.setHex(RARITY_COLORS[rarity]), 0.24);
+          }
           this.plantTuftMesh.setColorAt(plantTuftIdx, this.tmpColor);
           plantTuftIdx++;
         }
@@ -3070,9 +3836,14 @@ export class DioramaRenderer {
             stoneIdx++;
           }
         } else if (saltIdx < MAX_SALT_PANS) {
-          const sc = 0.92 + hash2(tile.id, 125) * 0.24;
+          const sc = (0.92 + hash2(tile.id, 125) * 0.24) * rarityScale;
           this.placeOnTile(tile, 0, 0, hash2(tile.id, 126) * Math.PI * 2, sc, sc, sc, 0.004);
           this.saltPanMesh.setMatrixAt(saltIdx, this.dummy.matrix);
+          this.tmpColor.setHex(0xf8fafc);
+          if (rarity >= 2) {
+            this.tmpColor.lerp(this.tmpColorB.setHex(RARITY_COLORS[rarity]), 0.28);
+          }
+          this.saltPanMesh.setColorAt(saltIdx, this.tmpColor);
           saltIdx++;
         }
       }
@@ -3088,9 +3859,14 @@ export class DioramaRenderer {
             stoneIdx++;
           }
         } else if (clayIdx < MAX_CLAY_MOUNDS) {
-          const sc = 0.9 + hash2(tile.id, 127) * 0.26;
+          const sc = (0.9 + hash2(tile.id, 127) * 0.26) * rarityScale;
           this.placeOnTile(tile, 0, 0, hash2(tile.id, 128) * Math.PI * 2, sc, sc, sc);
           this.clayMoundMesh.setMatrixAt(clayIdx, this.dummy.matrix);
+          this.tmpColor.setHex(0xc26d3a);
+          if (rarity >= 2) {
+            this.tmpColor.lerp(this.tmpColorB.setHex(RARITY_COLORS[rarity]), 0.22);
+          }
+          this.clayMoundMesh.setColorAt(clayIdx, this.tmpColor);
           clayIdx++;
         }
       }
@@ -3102,7 +3878,7 @@ export class DioramaRenderer {
           const angle = k * 2.8 + hash2(tile.id, k + 60) * 1.5;
           const dist = 0.06 + hash2(tile.id, k + 65) * 0.1;
           const baseSc = 0.8 + hash2(tile.id, k + 70) * 0.5;
-          const sc = isExhausted ? baseSc * 0.65 : baseSc;
+          const sc = isExhausted ? baseSc * 0.65 : baseSc * rarityScale;
           this.placeOnTile(tile, Math.cos(angle) * dist, Math.sin(angle) * dist, angle, sc, sc, sc);
           this.stoneMesh.setMatrixAt(stoneIdx, this.dummy.matrix);
           if (isExhausted) {
@@ -3110,6 +3886,9 @@ export class DioramaRenderer {
           } else {
             const shade = 0.56 + hash2(tile.id, k + 75) * 0.22;
             this.tmpColor.setRGB(shade, shade * 1.01, shade * 1.04);
+            if (rarity >= 2) {
+              this.tmpColor.lerp(this.tmpColorB.setHex(RARITY_COLORS[rarity]), 0.24);
+            }
           }
           this.stoneMesh.setColorAt(stoneIdx, this.tmpColor);
           stoneIdx++;
@@ -3148,7 +3927,7 @@ export class DioramaRenderer {
           const angle = k * 3.1 + hash2(tile.id, k + 80) * 1.2;
           const dist = 0.065 + hash2(tile.id, k + 85) * 0.09;
           const baseSc = 0.85 + hash2(tile.id, k + 90) * 0.35;
-          const sc = isExhausted ? baseSc * 0.65 : baseSc;
+          const sc = isExhausted ? baseSc * 0.65 : baseSc * rarityScale;
           this.placeOnTile(
             tile,
             Math.cos(angle) * dist,
@@ -3160,10 +3939,16 @@ export class DioramaRenderer {
           );
           this.mineralRockMesh.setMatrixAt(mineralIdx, this.dummy.matrix);
           this.tmpColor.setHex(rockHex);
+          if (!isExhausted && rarity >= 2) {
+            this.tmpColor.lerp(this.tmpColorB.setHex(RARITY_COLORS[rarity]), 0.14);
+          }
           this.mineralRockMesh.setColorAt(mineralIdx, this.tmpColor);
 
           this.mineralVeinMesh.setMatrixAt(mineralIdx, this.dummy.matrix);
           this.tmpColor.setHex(veinHex);
+          if (!isExhausted && rarity >= 2) {
+            this.tmpColor.lerp(this.tmpColorB.setHex(RARITY_COLORS[rarity]), 0.38);
+          }
           this.mineralVeinMesh.setColorAt(mineralIdx, this.tmpColor);
           mineralIdx++;
         }
@@ -3177,7 +3962,7 @@ export class DioramaRenderer {
           const angle = k * 3.0 + hash2(tile.id, k + 170) * 1.4;
           const dist = 0.05 + hash2(tile.id, k + 175) * 0.08;
           const baseSc = 0.88 + hash2(tile.id, k + 180) * 0.32;
-          const sc = isExhausted ? baseSc * 0.65 : baseSc;
+          const sc = isExhausted ? baseSc * 0.65 : baseSc * rarityScale;
           this.placeOnTile(tile, Math.cos(angle) * dist, Math.sin(angle) * dist, angle, sc, sc, sc);
           this.quartzCrystalMesh.setMatrixAt(quartzIdx, this.dummy.matrix);
           if (isExhausted) {
@@ -3192,6 +3977,9 @@ export class DioramaRenderer {
                   ? 0xd8b4fe
                   : 0xf3e8ff,
             );
+            if (rarity >= 2) {
+              this.tmpColor.lerp(this.tmpColorB.setHex(RARITY_COLORS[rarity]), 0.38);
+            }
           }
           this.quartzCrystalMesh.setColorAt(quartzIdx, this.tmpColor);
           quartzIdx++;
@@ -3209,9 +3997,14 @@ export class DioramaRenderer {
             stoneIdx++;
           }
         } else if (oilIdx < MAX_OIL_POOLS) {
-          const sc = 0.92 + hash2(tile.id, 185) * 0.24;
+          const sc = (0.92 + hash2(tile.id, 185) * 0.24) * rarityScale;
           this.placeOnTile(tile, 0, 0, hash2(tile.id, 186) * Math.PI * 2, sc, sc, sc, 0.004);
           this.oilPoolMesh.setMatrixAt(oilIdx, this.dummy.matrix);
+          this.tmpColor.setHex(0x1e1b4b);
+          if (rarity >= 2) {
+            this.tmpColor.lerp(this.tmpColorB.setHex(RARITY_COLORS[rarity]), 0.3);
+          }
+          this.oilPoolMesh.setColorAt(oilIdx, this.tmpColor);
           oilIdx++;
         }
       }
@@ -3228,7 +4021,7 @@ export class DioramaRenderer {
           const angle = (k / count) * Math.PI * 2 + hash2(tile.id, k + 192) * 0.9;
           const dist = 0.068 + hash2(tile.id, k + 196) * 0.072;
           const yaw = hash2(tile.id, k + 200) * Math.PI * 2;
-          const baseSc = 0.92 + hash2(tile.id, k + 204) * 0.2;
+          const baseSc = (0.92 + hash2(tile.id, k + 204) * 0.2) * rarityScale;
 
           let sx = baseSc;
           let sy = baseSc;
@@ -3266,10 +4059,16 @@ export class DioramaRenderer {
           this.placeOnTile(tile, Math.cos(angle) * dist, Math.sin(angle) * dist, yaw, sx, sy, sz);
           this.herdBodyMesh.setMatrixAt(herdIdx, this.dummy.matrix);
           this.tmpColor.setHex(bodyHex);
+          if (rarity >= 2) {
+            this.tmpColor.lerp(this.tmpColorB.setHex(RARITY_COLORS[rarity]), 0.16);
+          }
           this.herdBodyMesh.setColorAt(herdIdx, this.tmpColor);
 
           this.herdHeadMesh.setMatrixAt(herdIdx, this.dummy.matrix);
           this.tmpColor.setHex(headHex);
+          if (rarity >= 2) {
+            this.tmpColor.lerp(this.tmpColorB.setHex(RARITY_COLORS[rarity]), 0.12);
+          }
           this.herdHeadMesh.setColorAt(herdIdx, this.tmpColor);
 
           let accentIdx = -1;
@@ -3298,10 +4097,15 @@ export class DioramaRenderer {
       // Golden Beehive Skep on Post
       else if (tile.resource === 'bees') {
         if (beehiveIdx < MAX_BEEHIVES) {
-          const sc = 0.96 + hash2(tile.id, 210) * 0.2;
+          const sc = (0.96 + hash2(tile.id, 210) * 0.2) * rarityScale;
           this.placeOnTile(tile, 0, 0, hash2(tile.id, 211) * Math.PI * 2, sc, sc, sc);
           this.beehivePostMesh.setMatrixAt(beehiveIdx, this.dummy.matrix);
           this.beehiveSkepMesh.setMatrixAt(beehiveIdx, this.dummy.matrix);
+          this.tmpColor.setHex(0xfacc15);
+          if (rarity >= 2) {
+            this.tmpColor.lerp(this.tmpColorB.setHex(RARITY_COLORS[rarity]), 0.26);
+          }
+          this.beehiveSkepMesh.setColorAt(beehiveIdx, this.tmpColor);
           beehiveIdx++;
         }
       }
@@ -3321,7 +4125,7 @@ export class DioramaRenderer {
           for (let s = 0; s < 3 && this.starmetalShards.length < MAX_STARMETAL_SHARDS; s++) {
             const ang = baseYaw + (s * Math.PI * 2) / 3;
             const dist = s === 0 ? 0 : 0.065;
-            const sc = s === 0 ? 1.05 : 0.78;
+            const sc = (s === 0 ? 1.05 : 0.78) * rarityScale;
             this.placeOnTile(tile, Math.cos(ang) * dist, Math.sin(ang) * dist, ang, sc, sc, sc);
             this.starmetalShards.push({
               tileId: tile.id,
@@ -3335,28 +4139,41 @@ export class DioramaRenderer {
           }
         }
       }
+
+      // Emit 3D Rarity Ring (Stufe 1–5) & Tier 3–5 Structural Upgrade Model for active upgraded deposits
+      if (!isExhausted && rarity >= 1) {
+        emitDepositRarityVisuals(tile, 0);
+      }
     }
 
     this.finalizeInstanced(this.treeTrunkMesh, treeIdx);
     this.finalizeInstanced(this.treeCanopyMesh, treeIdx, true);
     this.finalizeInstanced(this.bushMesh, bushIdx);
-    this.finalizeInstanced(this.berryDotMesh, berryIdx);
+    this.finalizeInstanced(this.berryDotMesh, berryIdx, true);
     this.finalizeInstanced(this.stoneMesh, stoneIdx, true);
     this.finalizeInstanced(this.mineralRockMesh, mineralIdx, true);
     this.finalizeInstanced(this.mineralVeinMesh, mineralIdx, true);
-    this.finalizeInstanced(this.freshwaterSpringMesh, freshwaterIdx);
+    this.finalizeInstanced(this.freshwaterSpringMesh, freshwaterIdx, true);
     this.finalizeInstanced(this.plantTuftMesh, plantTuftIdx, true);
-    this.finalizeInstanced(this.saltPanMesh, saltIdx);
-    this.finalizeInstanced(this.clayMoundMesh, clayIdx);
+    this.finalizeInstanced(this.saltPanMesh, saltIdx, true);
+    this.finalizeInstanced(this.clayMoundMesh, clayIdx, true);
     this.finalizeInstanced(this.quartzCrystalMesh, quartzIdx, true);
-    this.finalizeInstanced(this.oilPoolMesh, oilIdx);
+    this.finalizeInstanced(this.oilPoolMesh, oilIdx, true);
     this.finalizeInstanced(this.herdBodyMesh, herdIdx, true);
     this.finalizeInstanced(this.herdHeadMesh, herdIdx, true);
     this.finalizeInstanced(this.herdHornMesh, herdHornIdx);
     this.finalizeInstanced(this.herdAntlerMesh, herdAntlerIdx);
     this.finalizeInstanced(this.beehivePostMesh, beehiveIdx);
-    this.finalizeInstanced(this.beehiveSkepMesh, beehiveIdx);
-    this.finalizeInstanced(this.fishMesh, fishIdx);
+    this.finalizeInstanced(this.beehiveSkepMesh, beehiveIdx, true);
+    this.finalizeInstanced(this.fishMesh, fishIdx, true);
+    this.finalizeInstanced(this.depositRarityRingMesh, rarityRingIdx, true);
+    this.finalizeInstanced(this.depositRarityGlowRingMesh, rarityGlowRingIdx, true);
+    this.finalizeInstanced(this.rarityMineFrameMesh, mineFrameIdx, true);
+    this.finalizeInstanced(this.rarityNatureCrownMesh, natureCrownIdx, true);
+    this.finalizeInstanced(this.rarityHerdBannerMesh, herdBannerIdx, true);
+    if (this.rarityCrystalTransforms.length === 0) {
+      this.finalizeInstanced(this.rarityCrownCrystalMesh, 0, true);
+    }
     this.finalizeInstanced(this.groveTrunkMesh, groveIdx);
     this.finalizeInstanced(this.groveCanopyMesh, groveIdx);
     this.finalizeInstanced(this.monolithMesh, monolithIdx);
@@ -3982,6 +4799,26 @@ export class DioramaRenderer {
         this.freshwaterSpringMesh.setMatrixAt(i, this.dummy.matrix);
       }
       this.freshwaterSpringMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    // Gently bobbing & glinting crystal prisms crowning upgraded Nature Shrines & Tier 4–5 deposits
+    const crystalCount = Math.min(this.rarityCrystalTransforms.length, MAX_RARITY_STRUCTURES);
+    if (crystalCount > 0) {
+      for (let i = 0; i < crystalCount; i++) {
+        const cr = this.rarityCrystalTransforms[i];
+        const bobAmp = cr.isHighTier ? 0.02 : 0.009;
+        const bob = Math.sin(elapsedTime * (cr.isHighTier ? 2.8 : 1.9) + cr.seed) * bobAmp;
+        this.tmpVecA.copy(cr.pos).normalize();
+        this.dummy.position.copy(cr.pos).addScaledVector(this.tmpVecA, cr.baseLiftY + bob);
+        this.tmpQuatB.setFromAxisAngle(UP_Y, elapsedTime * (cr.isHighTier ? 1.55 : 0.75) + cr.seed);
+        this.dummy.quaternion.copy(cr.quat).multiply(this.tmpQuatB);
+        const glint = cr.scale * (cr.isHighTier ? 0.96 + Math.sin(elapsedTime * 4.2 + cr.seed) * 0.1 : 1.0);
+        this.dummy.scale.setScalar(glint);
+        this.dummy.updateMatrix();
+        this.rarityCrownCrystalMesh.setMatrixAt(i, this.dummy.matrix);
+        this.rarityCrownCrystalMesh.setColorAt(i, cr.color);
+      }
+      this.finalizeInstanced(this.rarityCrownCrystalMesh, crystalCount, true);
     }
   }
 

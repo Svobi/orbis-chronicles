@@ -6,6 +6,7 @@ import {
   HandCard,
   RECYCLE_CARD_POINTS,
   USAGE_MODE_META,
+  getCardCount,
   getCardStyle,
   getEffectiveCardCost,
 } from '../sim/cards';
@@ -52,8 +53,8 @@ export interface ActionToolbarProps {
   onOpenMuseum: () => void;
   onOpenCivOverview: () => void;
   onOpenSpace: () => void;
-  /** Flies the camera to a donor civilization's capital (keeps the card selected) */
-  onFlyToCiv?: (civId: number) => void;
+  /** Flies the camera to the requesting settlement (or donor civ's capital) while keeping the card selected */
+  onFlyToCiv?: (civId: number, settlementId?: number) => void;
 }
 
 export function ActionToolbar({
@@ -91,6 +92,7 @@ export function ActionToolbar({
   const previewCard = previewUid ? hand.find((h) => h.uid === previewUid) ?? null : null;
   const previewDef = previewCard ? FATE_CARD_BY_ID.get(previewCard.defId) ?? null : null;
   const previewCost = previewCard ? getEffectiveCardCost(previewCard) : 0;
+  const previewCount = previewCard ? getCardCount(previewCard) : 1;
   const isPreviewBlessed = Boolean(previewCard?.blessed && previewDef && previewDef.cost > 0);
   const isPreviewSelected = previewUid !== null && previewUid === selectedHandUid;
   const previewStyle = previewDef ? getCardStyle(previewDef) : null;
@@ -150,6 +152,11 @@ export function ActionToolbar({
                 {isPreviewBlessed && (
                   <span className="inline-flex items-center gap-1 rounded-md border border-[#f5b942]/60 bg-[#f5b942]/15 px-2 py-0.5 text-xs font-semibold text-[#f5b942]">
                     ✨ Geweiht −50 %
+                  </span>
+                )}
+                {previewCount > 1 && (
+                  <span className="font-display inline-flex items-center rounded-md border border-[#67d4f1]/55 bg-[#67d4f1]/18 px-2 py-0.5 text-xs font-bold tabular-nums text-[#67d4f1]">
+                    ×{previewCount} im Stapel
                   </span>
                 )}
               </div>
@@ -218,16 +225,23 @@ export function ActionToolbar({
                       className="h-2 w-2 shrink-0 rounded-full"
                       style={{ backgroundColor: previewCard.offeredByCivColor ?? '#67d4f1' }}
                     />
-                    <span className="truncate">Geopfert von {previewCard.offeredByCivName}</span>
+                    <span className="truncate">
+                      Geopfert von {previewCard.offeredByCivName}
+                      {previewCard.offeredBySettlementName ? ` · Stadt ${previewCard.offeredBySettlementName}` : ''}
+                    </span>
                   </span>
                   {onFlyToCiv && previewCard.offeredByCivId !== undefined && (
                     <button
                       type="button"
-                      onClick={() => onFlyToCiv(previewCard.offeredByCivId!)}
-                      title="Kamera zum Volk fliegen — die Karte bleibt ausgewählt"
+                      onClick={() => onFlyToCiv(previewCard.offeredByCivId!, previewCard.offeredBySettlementId)}
+                      title={
+                        previewCard.offeredBySettlementName
+                          ? `Kamera nach ${previewCard.offeredBySettlementName} fliegen — die Karte bleibt ausgewählt`
+                          : 'Kamera zum Volk fliegen — die Karte bleibt ausgewählt'
+                      }
                       className="shrink-0 rounded-md border border-[#67d4f1]/45 bg-[#67d4f1]/12 px-2 py-0.5 font-medium text-[#67d4f1] transition hover:bg-[#67d4f1]/22 cursor-pointer"
                     >
-                      🧭 Zum Volk
+                      🧭 {previewCard.offeredBySettlementName ? `Nach ${previewCard.offeredBySettlementName}` : 'Zum Volk'}
                     </button>
                   )}
                 </div>
@@ -476,6 +490,7 @@ export function ActionToolbar({
             const usage = USAGE_MODE_META[def.usageMode];
             const isSelected = selectedHandUid === item.uid;
             const effectiveCost = getEffectiveCardCost(item);
+            const stackCount = getCardCount(item);
             const isBlessed = Boolean(item.blessed && def.cost > 0);
             const canAfford = worldPoints >= effectiveCost;
 
@@ -500,14 +515,14 @@ export function ActionToolbar({
                     const nextUid = isSelected ? null : item.uid;
                     onSelectCard(nextUid);
                     if (nextUid !== null && item.offeredByCivId !== undefined && onFlyToCiv) {
-                      onFlyToCiv(item.offeredByCivId);
+                      onFlyToCiv(item.offeredByCivId, item.offeredBySettlementId);
                     }
                   }
                 }}
                 title={
                   def.id === FIRST_CIV_CARD.id
                     ? `${def.label} — zum Platzieren anklicken`
-                    : `${def.label}${item.offeredByCivName ? ` (von ${item.offeredByCivName} — Klick fliegt zur Stadt)` : ''} · Shift+Klick = sofort +${RECYCLE_CARD_POINTS} ⚡`
+                    : `${def.label}${stackCount > 1 ? ` (×${stackCount})` : ''}${item.offeredByCivName ? ` (von ${item.offeredByCivName}${item.offeredBySettlementName ? ` · ${item.offeredBySettlementName}` : ''} — Klick fliegt zur Stadt)` : ''} · Shift+Klick = 1× in +${RECYCLE_CARD_POINTS} ⚡`
                 }
                 style={{
                   boxShadow: isSelected
@@ -516,7 +531,7 @@ export function ActionToolbar({
                       : '0 10px 26px -10px rgba(103, 212, 241, 0.4)'
                     : undefined,
                 }}
-                className={`group relative flex w-[8.2rem] shrink-0 flex-col justify-between rounded-lg border px-2.5 pb-2 pt-2 text-left transition-all duration-150 cursor-pointer ${
+                className={`group relative flex w-[8.8rem] shrink-0 flex-col justify-between rounded-lg border px-2.5 pb-2 pt-2 text-left transition-all duration-150 cursor-pointer ${
                   isSelected
                     ? `obs-reticle -translate-y-2 bg-[#1a2330] ${
                         isBlessed ? 'border-[#f5b942]' : 'border-[#67d4f1]'
@@ -540,7 +555,7 @@ export function ActionToolbar({
                   }}
                 />
 
-                {/* Top Row: Epoch badge + Cost badge */}
+                {/* Top Row: Epoch badge + Stack multiplier + Cost badge */}
                 <div className="flex items-center justify-between gap-1">
                   <span
                     className={`truncate rounded px-1.5 py-0.5 text-xs font-semibold leading-none ${style.badgeClass}`}
@@ -548,16 +563,30 @@ export function ActionToolbar({
                   >
                     {style.badge}
                   </span>
-                  <span
-                    className={`font-display inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-xs font-bold leading-none tabular-nums ${
-                      canAfford
-                        ? 'bg-[#f5b942]/18 text-[#f5b942]'
-                        : 'bg-[#f87171]/18 text-[#f87171]'
-                    }`}
-                  >
-                    {effectiveCost}
-                    <Zap className="h-3 w-3" />
-                  </span>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {stackCount > 1 && (
+                      <span
+                        className={`font-display inline-flex items-center rounded border px-1.5 py-0.5 text-xs font-bold leading-none tabular-nums ${
+                          isBlessed
+                            ? 'border-[#f5b942]/70 bg-[#f5b942]/20 text-[#f5b942]'
+                            : 'border-[#67d4f1]/70 bg-[#67d4f1]/20 text-[#67d4f1]'
+                        }`}
+                        title={`${stackCount}× gestapelt`}
+                      >
+                        ×{stackCount}
+                      </span>
+                    )}
+                    <span
+                      className={`font-display inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-xs font-bold leading-none tabular-nums ${
+                        canAfford
+                          ? 'bg-[#f5b942]/18 text-[#f5b942]'
+                          : 'bg-[#f87171]/18 text-[#f87171]'
+                      }`}
+                    >
+                      {effectiveCost}
+                      <Zap className="h-3 w-3" />
+                    </span>
+                  </div>
                 </div>
 
                 {/* Middle Row: Icon + Card Title */}
@@ -572,18 +601,21 @@ export function ActionToolbar({
                   </span>
                 </div>
 
-                {/* Donor tag: which civ sacrificed this card */}
+                {/* Donor tag: which civ & settlement sacrificed this card */}
                 {item.offeredByCivName && (
                   <div
                     className="mt-1 flex items-center gap-1 text-xs leading-none text-[#93a4b8]"
-                    title={`Geopfert von ${item.offeredByCivName}${item.offeredReason ? ` — ${item.offeredReason}` : ''}`}
+                    title={`Geopfert von ${item.offeredByCivName}${item.offeredBySettlementName ? ` · Stadt ${item.offeredBySettlementName}` : ''}${item.offeredReason ? ` — ${item.offeredReason}` : ''}`}
                   >
                     <span
                       aria-hidden="true"
                       className="h-1.5 w-1.5 shrink-0 rounded-full"
                       style={{ backgroundColor: item.offeredByCivColor ?? '#67d4f1' }}
                     />
-                    <span className="truncate">{item.offeredByCivName}</span>
+                    <span className="truncate">
+                      {item.offeredByCivName}
+                      {item.offeredBySettlementName ? ` · ${item.offeredBySettlementName}` : ''}
+                    </span>
                   </div>
                 )}
 
