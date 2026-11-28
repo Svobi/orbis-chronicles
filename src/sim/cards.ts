@@ -733,7 +733,7 @@ export const FIRST_CIV_CARD: FateCardDef = {
   icon: '🚩',
   desc: 'Wähle den Startort deiner ersten Zivilisation (kostenlos)!',
   detailDesc:
-    'Du bestimmst, wo die Geschichte dieses Planeten beginnt! Platziere 12 Pioniere mit kleinem Start-Proviant auf einer freien Landkachel deiner Wahl — sie entzünden das erste Lagerfeuer.',
+    'Du bestimmst, wo die Geschichte dieses Planeten beginnt! Platziere 8 Pioniere mit kleinem Start-Proviant auf einer freien Landkachel deiner Wahl — sie entzünden das erste Lagerfeuer.',
   cost: 0,
   unique: true,
 };

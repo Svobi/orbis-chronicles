@@ -40,6 +40,7 @@ import { annexDistrictTile, findAdjacentSettlement, getSettlementSpaceUsage, get
 import { SpaceHooks, applyScanProgress, pushSpaceMemory, stepColoniesYearly } from './colonies';
 import { ACTION_BY_ID, EPOCH_NAMES, MAX_EPOCH, PICKUP_META, RESOURCE_LABELS } from './data/catalog';
 import {
+  DEPOSIT_HARVEST_TABLE,
   GOOD_BY_ID,
   addGood,
   createInitialMastery,
@@ -1609,6 +1610,21 @@ export class WorldEngine {
         { citizenId: child.id, settlementId: settlement.id, civId: civ.id },
       );
     }
+  }
+
+  /**
+   * Warning text when a resource/herd card (spawn_<resource>) would replace an existing water or food deposit
+   * on the home planet — e.g. building over the only Süßwasser-Quelle. Same deposit (refill) or empty tile → null.
+   */
+  public getOverwriteWarning(action: WorldActionId, tileId: number): string | null {
+    if (this.state.activeBodyId !== 'home' || !action.startsWith('spawn_')) return null;
+    const newResource = action.slice('spawn_'.length) as ResourceType;
+    if (!DEPOSIT_HARVEST_TABLE[newResource]) return null;
+    const tile = this.state.tiles[tileId];
+    if (!tile || tile.resource === 'none' || tile.resource === newResource || tile.resourceAmount <= 0) return null;
+    const primary = DEPOSIT_HARVEST_TABLE[tile.resource]?.primaryGood;
+    if (!primary || (primary !== 'water' && !GOOD_BY_ID.get(primary)?.isFood)) return null;
+    return `⚠️ Hier liegt ${RESOURCE_LABELS[tile.resource]} (${Math.round(tile.resourceAmount)}) — die Karte würde sie ersetzen!`;
   }
 
   /**

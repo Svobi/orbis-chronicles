@@ -2,15 +2,20 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
+  Download,
   Eye,
+  FolderOpen,
   Globe,
   HelpCircle,
   Lock,
+  Menu,
   Pause,
   Pencil,
+  Save,
   Settings,
   SkipForward,
   Sparkles,
+  Upload,
   Users,
   Volume2,
   VolumeX,
@@ -52,6 +57,10 @@ export interface TopHudProps {
   onOpenSettings: () => void;
   onOpenHelp?: () => void;
   onOpenNewWorld: () => void;
+  onSaveWorld: () => void;
+  onLoadWorld: () => void;
+  onExportWorld: () => void;
+  onImportWorld: () => void;
   celestialBodies: CelestialBody[];
   activeBodyId: CelestialBodyId;
   onSelectBody: (bodyId: CelestialBodyId) => void;
@@ -233,6 +242,10 @@ export function TopHud({
   onOpenSettings,
   onOpenHelp,
   onOpenNewWorld,
+  onSaveWorld,
+  onLoadWorld,
+  onExportWorld,
+  onImportWorld,
   celestialBodies,
   activeBodyId,
   onSelectBody,
@@ -245,6 +258,8 @@ export function TopHud({
   const [draftName, setDraftName] = useState(planetName);
   const [musicOpen, setMusicOpen] = useState(false);
   const [overlayOpen, setOverlayOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
 
@@ -272,6 +287,18 @@ export function TopHud({
     window.addEventListener('pointerdown', onPointerDown);
     return () => window.removeEventListener('pointerdown', onPointerDown);
   }, [overlayOpen]);
+
+  // Close main menu on outside click
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, [menuOpen]);
 
   const planetMeta = PLANET_TYPES.find((p) => p.id === planetType) ?? PLANET_TYPES[0];
   const seasonMeta = SEASON_LABELS[seasonNorth];
@@ -716,40 +743,57 @@ export function TopHud({
           )}
         </div>
 
-        {/* Help / Welcome Screen Button */}
-        {onOpenHelp && (
+        {/* Main menu: save, new world, settings & help */}
+        <div ref={menuRef} className="relative">
           <button
             type="button"
-            onClick={onOpenHelp}
-            className="rounded-lg border border-[#2a384a] bg-[#1a2330]/80 p-1.5 text-[#93a4b8] transition hover:border-[#67d4f1]/60 hover:text-[#67d4f1] cursor-pointer"
-            title="Hilfe & Willkommens-Einführung anzeigen"
-            aria-label="Hilfe & Willkommen"
+            onClick={() => setMenuOpen((o) => !o)}
+            className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
+              menuOpen
+                ? 'border-[#67d4f1]/60 bg-[#67d4f1]/15 text-[#67d4f1]'
+                : 'border-[#2a384a] bg-[#1a2330]/90 text-[#eef4fa] hover:border-[#67d4f1]/60 hover:bg-[#67d4f1]/15'
+            }`}
+            title="Menü: Speichern, Laden, Export/Import, Neue Welt, Einstellungen & Hilfe"
+            aria-label="Menü"
+            aria-expanded={menuOpen}
           >
-            <HelpCircle className="h-3.5 w-3.5" />
+            <Menu className="h-3.5 w-3.5" />
+            <span className="hidden xl:inline">Menü</span>
           </button>
-        )}
-
-        {/* Settings Button */}
-        <button
-          type="button"
-          onClick={onOpenSettings}
-          className="rounded-lg border border-[#2a384a] bg-[#1a2330]/80 p-1.5 text-[#93a4b8] transition hover:border-[#67d4f1]/60 hover:text-[#eef4fa] cursor-pointer"
-          title="Einstellungen (Audio, 3D-Grafik, Kamera & Simulation)"
-          aria-label="Einstellungen"
-        >
-          <Settings className="h-3.5 w-3.5" />
-        </button>
-
-        {/* New World Button */}
-        <button
-          type="button"
-          onClick={onOpenNewWorld}
-          className="flex items-center gap-1.5 rounded-lg border border-[#2a384a] bg-[#1a2330]/90 px-2.5 py-1 text-xs font-medium text-[#eef4fa] transition hover:border-[#67d4f1]/60 hover:bg-[#67d4f1]/15 cursor-pointer"
-          title="Einen neuen Planeten erschaffen"
-        >
-          <Globe className="h-3.5 w-3.5 text-[#67d4f1]" />
-          <span className="hidden xl:inline">Neue Welt</span>
-        </button>
+          {menuOpen && (
+            <div className="absolute right-0 top-full z-40 pt-2">
+              <div className="obs-panel-strong flex w-52 flex-col gap-0.5 rounded-xl p-1.5 text-xs whitespace-normal">
+                {(
+                  [
+                    { icon: Save, label: 'Speichern', onClick: onSaveWorld },
+                    { icon: FolderOpen, label: 'Laden', onClick: onLoadWorld },
+                    { icon: Download, label: 'Exportieren (.orbis.json)', onClick: onExportWorld },
+                    { icon: Upload, label: 'Importieren (.orbis.json)', onClick: onImportWorld },
+                    { icon: Globe, label: 'Neue Welt', onClick: onOpenNewWorld },
+                    { icon: Settings, label: 'Einstellungen', onClick: onOpenSettings },
+                    ...(onOpenHelp ? [{ icon: HelpCircle, label: 'Hilfe', onClick: onOpenHelp }] : []),
+                  ] as const
+                ).map(({ icon: Icon, label, onClick }) => (
+                  <button
+                    key={label}
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onClick();
+                    }}
+                    className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium text-[#eef4fa] transition hover:bg-[#67d4f1]/15 hover:text-[#67d4f1] cursor-pointer"
+                  >
+                    <Icon className="h-3.5 w-3.5 text-[#67d4f1]" />
+                    {label}
+                  </button>
+                ))}
+                <p className="px-2.5 pt-1 pb-0.5 text-[11px] leading-snug text-[#93a4b8]">
+                  Automatische Sicherung zu Beginn jedes Jahres
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
     </header>
   );

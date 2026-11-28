@@ -1,8 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { X, Volume2, VolumeX, Sparkles, Sliders, RotateCcw } from 'lucide-react';
-import { CardDeckState } from '../sim/cards';
-import { deserializeSaveFile, hasLocalSave } from '../sim/saveLoad';
-import { WorldState } from '../sim/types';
 
 export interface GameSettings {
   musicEnabled: boolean;
@@ -55,48 +52,18 @@ interface SettingsModalProps {
   settings: GameSettings;
   onChange: (next: GameSettings) => void;
   onClose: () => void;
-  onSaveLocal: () => void;
-  onLoadLocal: () => void;
-  onExportSave: () => void;
-  onImportSave: (loaded: { world: WorldState; deck: CardDeckState }) => void;
 }
 
 export function SettingsModal({
   settings,
   onChange,
   onClose,
-  onSaveLocal,
-  onLoadLocal,
-  onExportSave,
-  onImportSave,
 }: SettingsModalProps) {
-  const [localSaveAvailable, setLocalSaveAvailable] = useState<boolean>(() => hasLocalSave());
-  const [importError, setImportError] = useState<string | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     dialogRef.current?.focus();
   }, []);
-
-  const handleImportFile = (file: File) => {
-    setImportError(null);
-    file
-      .text()
-      .then((raw) => {
-        const loaded = deserializeSaveFile(raw);
-        onImportSave(loaded);
-      })
-      .catch((err: unknown) => {
-        setImportError(
-          err instanceof SyntaxError
-            ? 'Die Datei ist kein gültiges JSON.'
-            : err instanceof Error
-              ? err.message
-              : 'Speicherdatei konnte nicht gelesen werden.',
-        );
-      });
-  };
 
   const update = <K extends keyof GameSettings>(key: K, value: GameSettings[K]) => {
     const next = { ...settings, [key]: value };
@@ -147,81 +114,8 @@ export function SettingsModal({
 
         {/* Body */}
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-5">
-          {/* Spielstand sichern & laden */}
-          <section className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="font-display text-sm font-semibold text-[#eef4fa]">
-                💾 Spielstand sichern & laden
-              </h3>
-              <span
-                className={`rounded-md border px-2 py-0.5 text-xs font-medium ${
-                  localSaveAvailable
-                    ? 'border-[#34d399]/45 bg-[#34d399]/12 text-[#34d399]'
-                    : 'border-[#2a384a] bg-[#121821] text-[#93a4b8]'
-                }`}
-              >
-                {localSaveAvailable ? 'Lokaler Spielstand vorhanden' : 'Kein lokaler Spielstand'}
-              </span>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={() => {
-                  onSaveLocal();
-                  setLocalSaveAvailable(hasLocalSave());
-                }}
-                className="rounded-xl border border-[#67d4f1]/50 bg-[#67d4f1]/15 px-3 py-2 text-xs font-semibold text-[#eef4fa] transition hover:border-[#67d4f1] hover:bg-[#67d4f1]/25 cursor-pointer"
-              >
-                💾 Lokal speichern
-              </button>
-              <button
-                type="button"
-                disabled={!localSaveAvailable}
-                onClick={onLoadLocal}
-                className={`rounded-xl border px-3 py-2 text-xs font-semibold transition ${
-                  localSaveAvailable
-                    ? 'border-[#34d399]/50 bg-[#34d399]/15 text-[#eef4fa] hover:border-[#34d399] hover:bg-[#34d399]/25 cursor-pointer'
-                    : 'border-[#2a384a] bg-[#121821]/60 text-[#93a4b8]/60 cursor-not-allowed'
-                }`}
-              >
-                📂 Lokal laden
-              </button>
-              <button
-                type="button"
-                onClick={onExportSave}
-                className="obs-card rounded-xl px-3 py-2 text-xs font-semibold text-[#eef4fa] transition hover:border-[#67d4f1]/55 cursor-pointer"
-              >
-                ⬇️ Als .orbis.json exportieren
-              </button>
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="obs-card rounded-xl px-3 py-2 text-xs font-semibold text-[#eef4fa] transition hover:border-[#67d4f1]/55 cursor-pointer"
-              >
-                ⬆️ .orbis.json importieren
-              </button>
-            </div>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".json,.orbis.json"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                e.target.value = '';
-                if (file) handleImportFile(file);
-              }}
-            />
-            {importError && (
-              <p className="rounded-xl border border-[#f87171]/50 bg-[#f87171]/12 px-3 py-2 text-xs text-[#f87171]">
-                Import fehlgeschlagen: {importError}
-              </p>
-            )}
-          </section>
-
           {/* Audio & MIDI */}
-          <section className="space-y-3 border-t border-[#2a384a] pt-4">
+          <section className="space-y-3">
             <h3 className="font-display flex items-center gap-2 text-sm font-semibold text-[#eef4fa]">
               {settings.musicEnabled ? (
                 <Volume2 className="h-4 w-4 text-[#67d4f1]" />

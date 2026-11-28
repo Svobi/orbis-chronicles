@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { Compass, Globe, Play, Sparkles, X } from 'lucide-react';
+import { SaveSlotList } from './LoadGameModal';
 
 const WELCOME_DISMISSED_KEY = 'orbis_welcome_dismissed_v1';
 
@@ -32,6 +33,8 @@ export interface WelcomeModalProps {
   onToggleDontShowAgain: (next: boolean) => void;
   onClose: () => void;
   onOpenNewWorld: () => void;
+  /** Loads a named save slot from the list of existing games */
+  onLoadSave: (slotName: string) => void;
 }
 
 export function WelcomeModal({
@@ -42,6 +45,7 @@ export function WelcomeModal({
   onToggleDontShowAgain,
   onClose,
   onOpenNewWorld,
+  onLoadSave,
 }: WelcomeModalProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
 
@@ -164,6 +168,9 @@ export function WelcomeModal({
               </p>
             </div>
           </div>
+
+          {/* Existing games (start screen only, hidden when there are none) */}
+          {!fromHelp && <SaveSlotList onLoad={onLoadSave} hideWhenEmpty title="📂 Vorhandene Spiele" />}
 
           {/* Open-Source & Copyright Notice */}
           <div className="border-t border-[#2a384a]/70 pt-3 text-center text-xs text-[#93a4b8]">

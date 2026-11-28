@@ -172,34 +172,3 @@ function migrateCiv(civ: Civilization): Civilization {
     domesticatedSpecies: civ.domesticatedSpecies ?? [],
   };
 }
-
-export function saveToLocalStorage(world: WorldState, deck: CardDeckState): { ok: boolean; message: string } {
-  try {
-    const json = serializeSaveFile(world, deck);
-    window.localStorage.setItem(SAVE_STORAGE_KEY, json);
-    return {
-      ok: true,
-      message: `Welt „${world.planetName}“ (Jahr ${world.year}) lokal gespeichert!`,
-    };
-  } catch {
-    return { ok: false, message: 'Konnte nicht im Browser-Speicher sichern (Speicher voll?).' };
-  }
-}
-
-export function hasLocalSave(): boolean {
-  try {
-    return Boolean(window.localStorage.getItem(SAVE_STORAGE_KEY));
-  } catch {
-    return false;
-  }
-}
-
-export function loadFromLocalStorage(): { world: WorldState; deck: CardDeckState } | null {
-  try {
-    const raw = window.localStorage.getItem(SAVE_STORAGE_KEY);
-    if (!raw) return null;
-    return deserializeSaveFile(raw);
-  } catch {
-    return null;
-  }
-}

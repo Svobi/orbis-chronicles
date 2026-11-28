@@ -169,3 +169,31 @@ describe('Creation Shop Separation & Tighter World Points Economy', () => {
     expect(engine.state.worldPoints).toBe(64);
   });
 });
+
+describe('Overwrite warning for water & food deposits', () => {
+  it('warns before a resource card replaces freshwater or a food deposit, but not for empty tiles, refills or non-food deposits', () => {
+    const { engine } = spawnCiv(7031);
+    const free = engine.state.tiles.filter((t) => !t.isWater && t.settlementId === null && t.biome !== 'mountain');
+    const [a, b, c, d] = free;
+    a.resource = 'freshwater';
+    a.resourceAmount = 60;
+    b.resource = 'berries';
+    b.resourceAmount = 30;
+    c.resource = 'sheep';
+    c.resourceAmount = 10;
+    d.resource = 'none';
+    d.resourceAmount = 0;
+
+    expect(engine.getOverwriteWarning('spawn_salt', a.id)).toMatch(/Süßwasser/);
+    expect(engine.getOverwriteWarning('spawn_stone', b.id)).toMatch(/Beeren/);
+    expect(engine.getOverwriteWarning('spawn_freshwater', a.id)).toBeNull(); // refill, same deposit
+    expect(engine.getOverwriteWarning('spawn_salt', c.id)).toBeNull(); // wool is not food
+    expect(engine.getOverwriteWarning('spawn_salt', d.id)).toBeNull(); // empty tile
+    expect(engine.getOverwriteWarning('raise_mountain', a.id)).toBeNull(); // not a resource card
+
+    // The warning is advisory only: placing still works when confirmed
+    engine.state.worldPoints = 100;
+    expect(engine.performAction('spawn_salt', a.id).ok).toBe(true);
+    expect(a.resource).toBe('salt');
+  });
+});

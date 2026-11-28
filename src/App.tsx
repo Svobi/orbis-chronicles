@@ -22,11 +22,8 @@ import {
 } from './sim/creationPowers';
 import { WorldEngine } from './sim/engine';
 import { SeededRng } from './sim/rng';
-import {
-  loadFromLocalStorage,
-  saveToLocalStorage,
-  serializeSaveFile,
-} from './sim/saveLoad';
+import { deserializeSaveFile, serializeSaveFile } from './sim/saveLoad';
+import { readSave, writeSave } from './sim/saveStore';
 import {
   ArtifactId,
   CelestialBodyId,
@@ -51,6 +48,7 @@ import { MissionDrawer } from './ui/MissionDrawer';
 import { MuseumDrawer } from './ui/MuseumDrawer';
 import { CivOverviewDrawer } from './ui/CivOverviewDrawer';
 import { NewWorldModal } from './ui/NewWorldModal';
+import { LoadGameModal } from './ui/LoadGameModal';
 import { GameSettings, SettingsModal, loadSettings, saveSettings } from './ui/SettingsModal';
 import { TopHud } from './ui/TopHud';
 import { WelcomeModal, isWelcomeDismissed, setWelcomeDismissed } from './ui/WelcomeModal';
@@ -101,10 +99,15 @@ export function App() {
   const [pendingCreationPowerId, setPendingCreationPowerId] = useState<string | null>(null);
   const pendingCreationPowerIdRef = useRef<string | null>(pendingCreationPowerId);
   pendingCreationPowerIdRef.current = pendingCreationPowerId;
+  // Card waiting for a confirming 2nd click because it would replace a water/food deposit
+  const pendingOverwriteRef = useRef<{ handUid: string; tileId: number } | null>(null);
 
   const [activeDrawer, setActiveDrawer] = useState<ActiveDrawer>(null);
   const [decreeInitialCivId, setDecreeInitialCivId] = useState<number | null>(null);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [loadOpen, setLoadOpen] = useState<boolean>(false);
+  const importInputRef = useRef<HTMLInputElement>(null);
+  const autosaveBusyRef = useRef<boolean>(false);
   const [welcomeDismissed, setWelcomeDismissedState] = useState<boolean>(() => isWelcomeDismissed());
   const [welcomeOpen, setWelcomeOpen] = useState<boolean>(() => !isWelcomeDismissed());
   const [welcomeFromHelp, setWelcomeFromHelp] = useState<boolean>(false);
@@ -113,6 +116,7 @@ export function App() {
   const [viewMode, setViewMode] = useState<'surface' | 'system'>('surface');
   const selectBodyFromMapRef = useRef<(bodyId: CelestialBodyId) => void>(() => {});
   const lastNonZeroSpeedRef = useRef<number>(1);
+  const lastAutosaveYearRef = useRef<number>(0);
   const speedBeforeDilemmaRef = useRef<number | null>(null);
   const [selection, setSelection] = useState<SelectionTarget>(null);
   const [followCitizenId, setFollowCitizenId] = useState<number | null>(null);
@@ -290,6 +294,16 @@ export function App() {
         const cardDef = handCard ? FATE_CARD_BY_ID.get(handCard.defId) : undefined;
         if (cardDef?.usageMode === 'instant') return;
 
+        // Replacing Süßwasser or a food deposit needs a 2nd click on the same tile with the same card
+        const overwriteWarning = engine.getOverwriteWarning(currentAction, tileId);
+        const pending = pendingOverwriteRef.current;
+        if (overwriteWarning && (pending?.handUid !== handUid || pending.tileId !== tileId)) {
+          pendingOverwriteRef.current = { handUid, tileId };
+          showToast(false, `${overwriteWarning} Zum Ersetzen nochmal auf dieselbe Kachel klicken.`);
+          return;
+        }
+        pendingOverwriteRef.current = null;
+
         const wasFirstCiv = engine.state.civilizations.length === 0 && currentAction === 'spawn_civ';
         const costOverride = handCard ? getEffectiveCardCost(handCard) : undefined;
         const result = engine.performAction(currentAction, tileId, costOverride, handCard?.offeredByCivId);
@@ -379,6 +393,21 @@ export function App() {
     const interval = window.setInterval(() => {
       const engine = engineRef.current;
       if (engine) {
+        // Autosave once at the start of every new game year (silent unless it fails)
+        const year = engine.state.year;
+        if (year < lastAutosaveYearRef.current) {
+          lastAutosaveYearRef.current = year; // new or older world loaded
+        } else if (year > lastAutosaveYearRef.current) {
+          lastAutosaveYearRef.current = year;
+          if (engine.state.civilizations.length > 0 && !autosaveBusyRef.current) {
+            autosaveBusyRef.current = true;
+            writeSave('auto', engine.state, deckRef.current)
+              .catch(() => showToast(false, '💾 Automatische Sicherung fehlgeschlagen (Browser-Speicher voll?).'))
+              .finally(() => {
+                autosaveBusyRef.current = false;
+              });
+          }
+        }
         setFollowCitizenId((prev) => {
           if (prev === null) return null;
           return engine.state.citizens.some((c) => c.id === prev) ? prev : null;
@@ -388,7 +417,7 @@ export function App() {
       bumpUi();
     }, 166);
     return () => window.clearInterval(interval);
-  }, [bumpUi, syncMusicContext]);
+  }, [bumpUi, showToast, syncMusicContext]);
 
   // Smooth auto-pause when an interactive Dilemma Event appears
   const pendingDilemmaId = engineRef.current.state.pendingDilemma?.id ?? null;
@@ -465,6 +494,8 @@ export function App() {
       } else if (e.key === 'Escape') {
         if (viewMode === 'system') {
           setViewMode('surface');
+        } else if (loadOpen) {
+          setLoadOpen(false);
         } else if (welcomeOpen) {
           setWelcomeOpen(false);
         } else if (settingsOpen) {
@@ -495,7 +526,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeDrawer, newWorldOpen, settingsOpen, viewMode, welcomeOpen]);
+  }, [activeDrawer, loadOpen, newWorldOpen, settingsOpen, viewMode, welcomeOpen]);
 
   // Handlers
   const handleSelect = useCallback((target: SelectionTarget) => {
@@ -731,6 +762,10 @@ export function App() {
       setActiveDrawer(null);
       setSettingsOpen(false);
       setNewWorldOpen(false);
+      setLoadOpen(false);
+      setWelcomeOpen(false);
+      // Next autosave only at the next new year — loading an older save must not overwrite its Auto slot at once
+      lastAutosaveYearRef.current = loaded.world.year;
       speedBeforeDilemmaRef.current = null;
       setSelection(null);
       setFollowCitizenId(null);
@@ -750,18 +785,19 @@ export function App() {
   const handleSaveLocal = useCallback(() => {
     const engine = engineRef.current;
     if (!engine) return;
-    const result = saveToLocalStorage(engine.state, deckRef.current);
-    showToast(result.ok, `💾 ${result.message}`);
+    writeSave('manual', engine.state, deckRef.current)
+      .then((meta) => showToast(true, `💾 „${meta.name}“ (Jahr ${meta.year}) gespeichert!`))
+      .catch(() => showToast(false, '💾 Speichern fehlgeschlagen (Browser-Speicher voll?).'));
   }, [showToast]);
 
-  const handleLoadLocal = useCallback(() => {
-    const loaded = loadFromLocalStorage();
-    if (!loaded) {
-      showToast(false, 'Kein gültiger lokaler Spielstand gefunden.');
-      return;
-    }
-    applyLoadedSave(loaded, '📂 Lokaler Spielstand');
-  }, [applyLoadedSave, showToast]);
+  const handleLoadSlot = useCallback(
+    (slotName: string) => {
+      readSave(slotName)
+        .then((loaded) => applyLoadedSave(loaded, `📂 ${slotName}`))
+        .catch((err: unknown) => showToast(false, err instanceof Error ? err.message : 'Laden fehlgeschlagen.'));
+    },
+    [applyLoadedSave, showToast],
+  );
 
   const handleExportSave = useCallback(() => {
     const engine = engineRef.current;
@@ -785,11 +821,23 @@ export function App() {
     showToast(true, `⬇️ Spielstand als ${anchor.download} exportiert.`);
   }, [showToast]);
 
-  const handleImportSave = useCallback(
-    (loaded: { world: WorldState; deck: CardDeckState }) => {
-      applyLoadedSave(loaded, '⬆️ Import');
+  const handleImportFile = useCallback(
+    (file: File) => {
+      file
+        .text()
+        .then((raw) => applyLoadedSave(deserializeSaveFile(raw), '⬆️ Import'))
+        .catch((err: unknown) =>
+          showToast(
+            false,
+            err instanceof SyntaxError
+              ? 'Die Datei ist kein gültiges JSON.'
+              : err instanceof Error
+                ? err.message
+                : 'Speicherdatei konnte nicht gelesen werden.',
+          ),
+        );
     },
-    [applyLoadedSave],
+    [applyLoadedSave, showToast],
   );
 
   const handleTrackArtifact = useCallback((artifact: WorldArtifact) => {
@@ -1110,6 +1158,10 @@ export function App() {
           setWelcomeOpen(true);
         }}
         onOpenNewWorld={() => setNewWorldOpen(true)}
+        onSaveWorld={handleSaveLocal}
+        onLoadWorld={() => setLoadOpen(true)}
+        onExportWorld={handleExportSave}
+        onImportWorld={() => importInputRef.current?.click()}
         celestialBodies={world.celestialBodies}
         activeBodyId={world.activeBodyId}
         onSelectBody={handleSelectBody}
@@ -1382,10 +1434,6 @@ export function App() {
           settings={settings}
           onChange={setSettings}
           onClose={() => setSettingsOpen(false)}
-          onSaveLocal={handleSaveLocal}
-          onLoadLocal={handleLoadLocal}
-          onExportSave={handleExportSave}
-          onImportSave={handleImportSave}
         />
       )}
 
@@ -1408,6 +1456,22 @@ export function App() {
         }}
         onClose={() => setWelcomeOpen(false)}
         onOpenNewWorld={() => setNewWorldOpen(true)}
+        onLoadSave={handleLoadSlot}
+      />
+
+      {loadOpen && <LoadGameModal onClose={() => setLoadOpen(false)} onLoad={handleLoadSlot} />}
+
+      {/* Hidden file picker for the menu's ".orbis.json importieren" */}
+      <input
+        ref={importInputRef}
+        type="file"
+        accept=".json,.orbis.json"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (file) handleImportFile(file);
+        }}
       />
     </div>
   );
