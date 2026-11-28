@@ -414,6 +414,31 @@ export const WORLD_ACTIONS: WorldActionMeta[] = [
     cost: 24,
     icon: '🔭',
   },
+  // Phase 6C: Interstellar cards
+  {
+    id: 'spawn_water_ice',
+    category: 'resource',
+    label: 'Eis-Komet',
+    shortDesc: 'Ein Eis-Komet schlägt ein und hinterlässt ein Wassereis-Feld',
+    cost: 16,
+    icon: '☄️',
+  },
+  {
+    id: 'drive_breakthrough',
+    category: 'item',
+    label: 'Antriebs-Durchbruch',
+    shortDesc: '+8 % Raumfahrt (oder Xeno-Technologie) für die fortschrittlichste Zivilisation',
+    cost: 22,
+    icon: '🧪',
+  },
+  {
+    id: 'first_contact_signal',
+    category: 'civ',
+    label: 'Erstkontakt-Signal',
+    shortDesc: 'Entdeckt das nächste Nachbarsystem & stellt friedlichen Erstkontakt her',
+    cost: 26,
+    icon: '📡',
+  },
 ];
 
 export const ACTION_BY_ID = new Map<WorldActionId, WorldActionMeta>(
@@ -482,6 +507,7 @@ export const RESOURCE_LABELS: Record<ResourceType, string> = {
   water_ice: '🧊 Wassereis-Feld',
   dark_crystal: '🔷 Dunkler Kristall',
   xeno_relic: '🏛️ Xeno-Reliktstätte',
+  exotic_matter: '🌀 Exotische Materie',
 };
 
 export const LANDMARK_LABELS: Record<LandmarkType, string> = {

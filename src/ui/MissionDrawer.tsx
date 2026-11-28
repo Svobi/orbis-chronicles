@@ -67,7 +67,7 @@ function MissionRow({ world, mission }: { world: WorldState; mission: ShipMissio
             <span>·</span>
             <span>{meta.label}</span>
             <span>·</span>
-            <span className={mission.drive === 'fusion' ? 'font-medium text-[#67d4f1]' : 'text-[#f5b942]'}>
+            <span className={mission.drive === 'fusion' || mission.drive === 'warp' ? 'font-medium text-[#67d4f1]' : 'text-[#f5b942]'}>
               {DRIVE_META[mission.drive ?? 'chemical'].icon} {DRIVE_META[mission.drive ?? 'chemical'].label}
             </span>
             <span>·</span>

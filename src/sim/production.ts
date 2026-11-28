@@ -12,6 +12,7 @@ import {
   getMasteryCapForEpoch,
   getMasteryEfficiency,
   getTotalFood,
+  meetsRecipeRequirements,
 } from './data/economyCatalog';
 import { getDecreeModifiersForCiv } from './decrees';
 import { SeededRng } from './rng';
@@ -279,9 +280,31 @@ export function evaluateEpochBlockers(state: WorldState, civ: Civilization): str
     if (fusionCells < 2) {
       blockers.push(`Fusionszellen herstellen (${Math.floor(fusionCells)}/2)`);
     }
+  } else if (civ.epoch === 8) {
+    // Phase 6C gate: Sprung-Kern, Xeno-Technologie, Erstkontakt & interstellarer Handel / Nachbarsystem-Kolonie
+    const colonies = state.colonies.filter((c) => c.civId === civ.id);
+    const warpCores =
+      settlements.reduce((sum, st) => sum + getGood(st.goods, 'warp_core'), 0) +
+      colonies.reduce((sum, c) => sum + getGood(c.goods, 'warp_core'), 0);
+    const launchedWarp = state.missions.some((m) => m.civId === civ.id && m.drive === 'warp');
+    const contacted = state.alienPowers.some((a) => a.contactedByCivIds.includes(civ.id));
+    const traded = state.xenoRelations.some((r) => r.civAId === civ.id && r.tradesCount > 0);
+    const neighborColony = colonies.some((c) => state.starSystems.some((sys) => sys.distanceLy > 0 && sys.bodyIds.includes(c.bodyId)));
+    if (warpCores < 1 && !launchedWarp) {
+      blockers.push('Sprung-Kern schmieden oder interstellare Mission starten');
+    }
+    if (civ.mastery.xeno_craft < 55) {
+      blockers.push('Xeno-Technologie ≥ 55 % (Reverse-Engineering)');
+    }
+    if (!contacted) {
+      blockers.push('Erstkontakt mit einer Alien-Macht');
+    }
+    if (!traded && !neighborColony) {
+      blockers.push('Interstellarer Handel oder Kolonie in einem Nachbarsystem (z. B. Xeno-Vael)');
+    }
   } else {
-    // Epoch 8+ milestones (Sprungantrieb & Interstellar) arrive in a later phase
-    blockers.push('🔒 Interstellare Meilensteine (Sprungantrieb) folgen bald');
+    // Epoch 9 → 10 milestones arrive in Phase 6D
+    blockers.push('🔒 Megaprojekte & Transzendenz folgen in Phase 6D');
   }
   return blockers;
 }
@@ -446,8 +469,7 @@ export function stepSettlementProductionYearly(
 
     // Prioritize recipes whose outputs are low or critical (Salt preservation, Clothing, Pottery, Tools, Hydrogen!)
     const candidateRecipes = PRODUCTION_RECIPES.filter((r) => {
-      if (civ.epoch < r.minEpoch) return false;
-      if (civ.mastery[r.domain] < r.minSkill) return false;
+      if (!meetsRecipeRequirements(civ, r)) return false;
       for (const [goodKey, req] of Object.entries(r.inputs)) {
         if (getGood(st.goods, goodKey as GoodId) < (req ?? 0)) return false;
       }
@@ -840,6 +862,7 @@ export function updateCitizenNeeds12(
       (hasFeast ? 18 : 0) +
       (hasTemple ? 18 : 0) +
       (civ.mythId ? 14 : 0) +
+      (getGood(g, 'xeno_luxury') >= 1 ? 12 : 0) +
       bonuses.monumentHappy * 2 +
       (tile.landmark === 'sacred_grove' ? 14 : 0),
   );
@@ -864,7 +887,8 @@ export function updateCitizenNeeds12(
     getGood(g, 'ruby') +
     getGood(g, 'gemstone') +
     getGood(g, 'pearl') +
-    getGood(g, 'gold');
+    getGood(g, 'gold') +
+    getGood(g, 'xeno_luxury') * 3;
   const prestigeTarget = Math.min(100, 35 + gemCount * 10 + bonuses.wonderHappy * 2);
   citizen.needs.prestige += (prestigeTarget - citizen.needs.prestige) * Math.min(1, dtSim * 0.3);
 

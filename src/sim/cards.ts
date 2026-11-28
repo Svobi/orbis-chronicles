@@ -721,6 +721,50 @@ export const FATE_CARD_POOL: FateCardDef[] = [
     cost: 24,
     targetScope: 'any',
   },
+
+  // ================= Phase 6C: Interstellar cards (Epoch 6–8) =================
+  {
+    id: 'card_ice_comet',
+    epoch: 6,
+    actionId: 'spawn_water_ice',
+    category: 'resource',
+    usageMode: 'place_on_globe',
+    label: 'Eis-Komet',
+    icon: '☄️',
+    desc: 'Ein Eis-Komet hinterlässt ein Wassereis-Feld auf einer Fremdwelt.',
+    detailDesc:
+      'WELTRAUM-KARTE: Nur auf Fremdwelten spielbar. Lenke einen Eis-Kometen auf eine freie Kachel — das Wassereis-Feld (450–600) versorgt nahe Kolonien mit Trinkwasser.',
+    cost: 16,
+    targetScope: 'offworld',
+  },
+  {
+    id: 'card_drive_breakthrough',
+    epoch: 7,
+    actionId: 'drive_breakthrough',
+    category: 'item',
+    usageMode: 'instant',
+    label: 'Antriebs-Durchbruch',
+    icon: '🧪',
+    desc: '+8 % Raumfahrt (ab 85 %: Xeno-Technologie) für die fortschrittlichste Zivilisation.',
+    detailDesc:
+      'WELTRAUM-KARTE (überall spielbar): Ein genialer Geistesblitz im Antriebslabor — die Zivilisation mit der höchsten Epoche gewinnt sofort +8 % Raumfahrt & Antrieb, oder +8 % Xeno-Technologie, wenn ihre Raumfahrt schon 85 % erreicht.',
+    cost: 22,
+    targetScope: 'any',
+  },
+  {
+    id: 'card_first_contact_signal',
+    epoch: 8,
+    actionId: 'first_contact_signal',
+    category: 'civ',
+    usageMode: 'instant',
+    label: 'Erstkontakt-Signal',
+    icon: '📡',
+    desc: 'Entdeckt das nächste Nachbarsystem und stellt friedlichen Erstkontakt her.',
+    detailDesc:
+      'WELTRAUM-KARTE (überall spielbar): Ein Signal des Weltgeists hallt durch die Sterne — die fortschrittlichste Zivilisation entdeckt das nächste Sternsystem mit einer Alien-Macht und begegnet ihr in Frieden (Beziehung mindestens „Handel“).',
+    cost: 26,
+    targetScope: 'any',
+  },
 ];
 
 export const FIRST_CIV_CARD: FateCardDef = {

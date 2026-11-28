@@ -58,7 +58,9 @@ export type ResourceType =
   // Phase 6B: exoplanet deposits (off-world only)
   | 'water_ice'
   | 'dark_crystal'
-  | 'xeno_relic';
+  | 'xeno_relic'
+  // Phase 6C: neighbor star systems only
+  | 'exotic_matter';
 
 /** All raw & refined goods stored in settlements and traded between civilizations. */
 export type GoodId =
@@ -132,7 +134,12 @@ export type GoodId =
   | 'fusion_cell'
   | 'dark_crystal'
   | 'quantum_core'
-  | 'alien_alloy';
+  | 'alien_alloy'
+  // Phase 6C: Interstellar & xeno goods
+  | 'exotic_matter'
+  | 'warp_core'
+  | 'terraform_seed'
+  | 'xeno_luxury';
 
 export type GoodsStock = Partial<Record<GoodId, number>>;
 
@@ -420,7 +427,11 @@ export type WorldActionId =
   | 'spawn_helium3'
   | 'spawn_lunar_titanium'
   | 'supply_capsule'
-  | 'observatory_lens';
+  | 'observatory_lens'
+  // Phase 6C: Interstellar Fate Cards
+  | 'spawn_water_ice'
+  | 'drive_breakthrough'
+  | 'first_contact_signal';
 
 export interface Tile {
   id: number;
@@ -828,8 +839,16 @@ export interface WorldTickerEvent {
   civId?: number;
 }
 
-export type CelestialBodyId = string; // 'home', 'moon', 'ares_exo', 'pyros', 'kryos_ii', 'xeno_exo', ...
-export type CelestialBodyKind = 'home_planet' | 'moon' | 'desert_exo' | 'volcanic_exo' | 'ice_exo' | 'alien_exo';
+export type CelestialBodyId = string; // 'home', 'moon', 'ares_exo', 'pyros', 'kryos_ii', 'xeno_vael', ...
+export type CelestialBodyKind =
+  | 'home_planet'
+  | 'moon'
+  | 'desert_exo'
+  | 'volcanic_exo'
+  | 'ice_exo'
+  | 'alien_exo'
+  /** Phase 6C: homeworld of a living alien power */
+  | 'alien_home';
 
 /** Simple circular orbit metadata (home system, astronomical units / game years). */
 export interface CelestialOrbit {
@@ -896,9 +915,9 @@ export interface OffworldColony {
   he3ShippedHome: number;
 }
 
-export type ShipMissionKind = 'expedition' | 'colony_ship' | 'freighter';
+export type ShipMissionKind = 'expedition' | 'colony_ship' | 'freighter' | 'envoy';
 export type ShipMissionStatus = 'en_route' | 'arrived' | 'failed';
-export type PropulsionTier = 'chemical' | 'fusion';
+export type PropulsionTier = 'chemical' | 'fusion' | 'warp';
 
 export interface ShipMission {
   id: number;
@@ -916,10 +935,12 @@ export interface ShipMission {
   arrivalYear: number;
   cargo: GoodsStock;
   crew: number;
-  /** Phase 6B: chemical H₂ rocket or Helium-3 fusion drive (legacy saves default to 'chemical') */
+  /** Phase 6B/6C: chemical H₂ rocket, Helium-3 fusion drive or interstellar warp jump (legacy saves default to 'chemical') */
   drive: PropulsionTier;
   /** Short outcome note for the mission log (failure reason, delivery summary) */
   note: string;
+  /** Phase 6C: alien power an interstellar envoy/freighter is heading for */
+  targetAlienId?: number | null;
 }
 
 /** Phase 6B: alien technology fragments recovered from Xeno-Ruins. */
@@ -942,6 +963,45 @@ export interface XenoSite {
   progressByCivId: Record<number, number>;
   /** Civs that recovered this ruin's fragment (every civ can recover it once) */
   recoveredByCivIds: number[];
+}
+
+export type StarType = 'yellow_dwarf' | 'cyan_emerald' | 'gold_giant' | 'violet_crystal' | 'crimson_binary';
+
+/** Phase 6C: a star system in galaxy coordinates (1 unit = 1 light year; the home system sits at the origin). */
+export interface StarSystem {
+  id: string;
+  name: string;
+  pos: { x: number; y: number; z: number };
+  starColor: string;
+  starType: StarType;
+  distanceLy: number;
+  discovered: boolean;
+  /** Deep-space scan progress 0..100 until discovery */
+  scanProgress: number;
+  bodyIds: CelestialBodyId[];
+  ownerAlienId: number | null;
+  description: string;
+}
+
+export type AlienArchetype = 'traders' | 'crystal_choir' | 'machine_wardens' | 'dominion';
+
+/** Phase 6C: a living alien civilization (abstract — no citizen agents). */
+export interface AlienPower {
+  id: number;
+  name: string;
+  archetype: AlienArchetype;
+  homeSystemId: string;
+  controlledBodyIds: CelestialBodyId[];
+  color: string;
+  icon: string;
+  description: string;
+  techLevel: number;
+  fleetStrength: number;
+  wants: GoodId[];
+  offers: GoodId[];
+  temperament: { trust: number; aggression: number; curiosity: number };
+  contactedByCivIds: number[];
+  tradeCount: number;
 }
 
 export interface WorldState {
@@ -1004,6 +1064,14 @@ export interface WorldState {
   missions: ShipMission[];
   /** Phase 6B: Xeno-Ruins on exoplanets */
   xenoSites: XenoSite[];
+  /** Phase 6C: home system + procedural neighbor star systems */
+  starSystems: StarSystem[];
+  /** Phase 6C: the four living alien powers */
+  alienPowers: AlienPower[];
+  /** Phase 6C: civ ↔ alien relations (`civAId` = civ id, `civBId` = −alien id) */
+  xenoRelations: DiplomacyRelation[];
+  /** Phase 6C: Friedliche Galaxie — disables every alien conflict & raid */
+  peacefulGalaxy: boolean;
   /** Dirty tile IDs for incremental 3D planet mesh updates */
   dirtyTiles: Set<number>;
   allTilesDirty: boolean;

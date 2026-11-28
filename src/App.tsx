@@ -52,8 +52,10 @@ import { LoadGameModal } from './ui/LoadGameModal';
 import { GameSettings, SettingsModal, loadSettings, saveSettings } from './ui/SettingsModal';
 import { TopHud } from './ui/TopHud';
 import { WelcomeModal, isWelcomeDismissed, setWelcomeDismissed } from './ui/WelcomeModal';
+import { XenoDiplomacyDrawer } from './ui/XenoDiplomacyDrawer';
+import type { XenoDiplomacyAction } from './sim/alienPowers';
 
-export type ActiveDrawer = 'decrees' | 'creation' | 'artifacts' | 'museum' | 'civs' | 'space' | null;
+export type ActiveDrawer = 'decrees' | 'creation' | 'artifacts' | 'museum' | 'civs' | 'space' | 'xeno' | null;
 
 interface ToastState {
   id: number;
@@ -113,8 +115,9 @@ export function App() {
   const [welcomeFromHelp, setWelcomeFromHelp] = useState<boolean>(false);
   const [overlayMode, setOverlayMode] = useState<OverlayMode>('normal');
   const [speed, setSpeed] = useState<number>(0);
-  const [viewMode, setViewMode] = useState<'surface' | 'system'>('surface');
+  const [viewMode, setViewMode] = useState<'surface' | 'system' | 'galaxy'>('surface');
   const selectBodyFromMapRef = useRef<(bodyId: CelestialBodyId) => void>(() => {});
+  const selectSystemFromGalaxyRef = useRef<(systemId: string) => void>(() => {});
   const lastNonZeroSpeedRef = useRef<number>(1);
   const lastAutosaveYearRef = useRef<number>(0);
   const speedBeforeDilemmaRef = useRef<number | null>(null);
@@ -344,6 +347,7 @@ export function App() {
         syncMusicContext();
       },
       onSelectBodyFromSystemMap: (bodyId: CelestialBodyId) => selectBodyFromMapRef.current(bodyId),
+      onSelectSystemFromGalaxyMap: (systemId: string) => selectSystemFromGalaxyRef.current(systemId),
     });
     sceneRef.current = scene;
     scene.applyVisualSettings({
@@ -397,6 +401,7 @@ export function App() {
       enableBloom: settings.enableBloom,
       cameraSensitivity: settings.cameraSensitivity,
     });
+    engineRef.current?.setPeacefulGalaxy(settings.peacefulGalaxy);
     syncMusicContext();
   }, [settings, syncMusicContext]);
 
@@ -405,6 +410,10 @@ export function App() {
     const interval = window.setInterval(() => {
       const engine = engineRef.current;
       if (engine) {
+        // Friedliche Galaxie follows the settings (also after loading or creating a world)
+        if (engine.state.peacefulGalaxy !== settingsRef.current.peacefulGalaxy) {
+          engine.setPeacefulGalaxy(settingsRef.current.peacefulGalaxy);
+        }
         // Autosave once at the start of every new game year (silent unless it fails)
         const year = engine.state.year;
         if (year < lastAutosaveYearRef.current) {
@@ -510,7 +519,7 @@ export function App() {
         setSpeed((curr) => (curr === 0 ? lastNonZeroSpeedRef.current || 1 : 0));
       } else if (e.key === 'Escape') {
         pendingOverwriteRef.current = null;
-        if (viewMode === 'system') {
+        if (viewMode !== 'surface') {
           setViewMode('surface');
         } else if (loadOpen) {
           setLoadOpen(false);
@@ -631,6 +640,39 @@ export function App() {
   const handleToggleSystemMap = useCallback(() => {
     setViewMode((v) => (v === 'system' ? 'surface' : 'system'));
   }, []);
+
+  // Phase 6C: 3D galaxy map — home star opens the system map, neighbor stars visit their primary world
+  const handleToggleGalaxyMap = useCallback(() => {
+    setViewMode((v) => (v === 'galaxy' ? 'surface' : 'galaxy'));
+  }, []);
+
+  useEffect(() => {
+    selectSystemFromGalaxyRef.current = (systemId: string) => {
+      const engine = engineRef.current;
+      const system = engine?.state.starSystems.find((s) => s.id === systemId);
+      if (!engine || !system) return;
+      if (system.distanceLy === 0) {
+        setViewMode('system');
+        return;
+      }
+      const bodyId = system.bodyIds[0];
+      if (!bodyId) return;
+      setViewMode('surface');
+      sceneRef.current?.setViewMode('surface');
+      if (engine.state.activeBodyId !== bodyId) handleSelectBody(bodyId);
+    };
+  }, [handleSelectBody]);
+
+  const handleXenoDiplomacy = useCallback(
+    (civId: number, alienId: number, action: XenoDiplomacyAction) => {
+      const engine = engineRef.current;
+      if (!engine) return;
+      const result = engine.performXenoDiplomacy(civId, alienId, action);
+      showToast(result.ok, result.message);
+      bumpUi();
+    },
+    [bumpUi, showToast],
+  );
 
   useEffect(() => {
     selectBodyFromMapRef.current = (bodyId: CelestialBodyId) => {
@@ -1109,6 +1151,10 @@ export function App() {
     world.missions.length > 0 ||
     world.colonies.length > 0 ||
     world.settlements.some((s) => s.buildings.includes('spaceport'));
+  const contactedAlienCount = world.alienPowers.filter((a) => a.contactedByCivIds.length > 0).length;
+  const galaxyAvailable = maxEpoch >= 7 || world.starSystems.some((s) => s.distanceLy > 0 && s.discovered);
+  const xenoVisible =
+    maxEpoch >= 7 || contactedAlienCount > 0 || world.xenoSites.some((x) => x.recoveredByCivIds.length > 0);
   const heldCardCount = world.civilizations.reduce((sum, c) => sum + c.heldCardIds.length, 0);
   const criticalSurvivalCount = world.citizens.filter(isCriticalSurvivalCitizen).length;
   const pendingDilemma = world.pendingDilemma;
@@ -1186,6 +1232,8 @@ export function App() {
         onSelectBody={handleSelectBody}
         viewMode={viewMode}
         onToggleSystemMap={handleToggleSystemMap}
+        galaxyAvailable={galaxyAvailable}
+        onToggleGalaxyMap={handleToggleGalaxyMap}
       />
 
       {/* Off-world view banner: the home simulation keeps running in the background */}
@@ -1194,6 +1242,22 @@ export function App() {
           <span className="truncate">
             🪐 <strong className="font-display font-semibold text-[#67d4f1]">Systemkarte</strong>{' '}
             <span className="text-[#93a4b8]">— entdeckte Welt anklicken zum Besuchen · ESC für Planetenansicht</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setViewMode('surface')}
+            className="shrink-0 rounded-full border border-[#67d4f1]/50 bg-[#67d4f1]/15 px-2.5 py-0.5 text-xs font-semibold text-[#67d4f1] transition hover:bg-[#67d4f1]/25 cursor-pointer"
+          >
+            Zur Planetenansicht
+          </button>
+        </div>
+      )}
+
+      {viewMode === 'galaxy' && (
+        <div className="obs-panel-strong pointer-events-auto fixed top-[3.75rem] left-1/2 z-30 flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-2.5 rounded-full border-[#67d4f1]/45 py-1 pl-3.5 pr-1 text-xs text-[#eef4fa]">
+          <span className="truncate">
+            🌌 <strong className="font-display font-semibold text-[#67d4f1]">Galaxie</strong>{' '}
+            <span className="text-[#93a4b8]">— entdeckten Stern anklicken zum Besuchen · ESC für Planetenansicht</span>
           </span>
           <button
             type="button"
@@ -1355,6 +1419,9 @@ export function App() {
         museumCount={world.historySnapshots.length}
         spaceProgramVisible={spaceProgramVisible}
         activeMissionCount={activeMissionCount}
+        xenoVisible={xenoVisible}
+        contactedAlienCount={contactedAlienCount}
+        onOpenXeno={() => handleToggleDrawer('xeno')}
         onSelectCard={(uid) => {
           pendingOverwriteRef.current = null;
           setPendingDeployArtifactId(null);
@@ -1431,6 +1498,23 @@ export function App() {
       {/* Phase 6A: Space missions & lunar colonies drawer */}
       {activeDrawer === 'space' && (
         <MissionDrawer world={world} onClose={() => setActiveDrawer(null)} onFlyToColony={handleFlyToColony} />
+      )}
+
+      {/* Phase 6C: Xeno-Diplomatie drawer */}
+      {activeDrawer === 'xeno' && (
+        <XenoDiplomacyDrawer
+          world={world}
+          onClose={() => setActiveDrawer(null)}
+          onDiplomacy={handleXenoDiplomacy}
+          onOpenGalaxyMap={
+            galaxyAvailable
+              ? () => {
+                  setActiveDrawer(null);
+                  setViewMode('galaxy');
+                }
+              : undefined
+          }
+        />
       )}
 
       {/* Interactive Dilemma Event Modal */}

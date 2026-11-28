@@ -52,7 +52,7 @@ export const COLONY_BUILDING_META: Record<ColonyBuildingType, { label: string; i
 };
 
 /** Off-world deposits colonies extract autonomously (Xeno-Reliktstätten only once their ruin is excavated). */
-const COLONY_EXTRACTABLE = new Set<string>(['helium3', 'lunar_titanium', 'water_ice', 'dark_crystal', 'xeno_relic']);
+const COLONY_EXTRACTABLE = new Set<string>(['helium3', 'lunar_titanium', 'water_ice', 'dark_crystal', 'xeno_relic', 'exotic_matter']);
 
 const COLONY_NAMES = ['Tranquilla', 'Lumen', 'Kopernika', 'Aurora', 'Mare Nova', 'Helios', 'Selenis', 'Argentum'];
 
@@ -110,6 +110,7 @@ export function foundColony(
     dark_crystal: 2.5,
     water_ice: 1.5,
     xeno_relic: 1.5,
+    exotic_matter: 3,
   };
   const depositValue = (resource: string, amount: number): number => (DEPOSIT_WEIGHT[resource] ?? 0) * (amount / 50);
 

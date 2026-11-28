@@ -434,7 +434,7 @@ describe('Phase 6B: save/load', () => {
       c.alienTechs = ['Plasma-Zellen'];
     }
     const migrated = deserializeSaveFile(JSON.stringify(legacy)).world;
-    expect(migrated.celestialBodies.map((b) => b.id)).toEqual(['home', 'moon', 'ares_exo', 'pyros', 'kryos_ii', 'xeno_exo']);
+    expect(migrated.celestialBodies.map((b) => b.id)).toEqual(['home', 'moon', 'ares_exo', 'pyros', 'kryos_ii', 'xeno_vael', 'velari_haven', 'lithari_spire', 'custodes_vault']);
     expect(migrated.activeBodyId).toBe('kryos_ii');
     expect(migrated.missions.every((m) => m.drive === 'chemical')).toBe(true);
     expect(migrated.civilizations[0].mastery.xeno_craft).toBe(10);

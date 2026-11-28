@@ -1,16 +1,11 @@
 import { INTERPLANETARY_BODY_IDS, materializeTiles } from './celestial';
 import { SpaceHooks, pushSpaceMemory } from './colonies';
-import { addGood, getMasteryEfficiency } from './data/economyCatalog';
+import { XENO_FRAGMENT_META, addGood, getMasteryEfficiency } from './data/economyCatalog';
 import { advanceMastery } from './production';
 import { SeededRng } from './rng';
 import { AlienTechFragmentId, CelestialBody, WorldState, XenoSite } from './types';
 
-export const XENO_FRAGMENT_META: Record<AlienTechFragmentId, { label: string; icon: string; desc: string }> = {
-  xeno_propulsion: { label: 'Xeno-Antrieb', icon: '🛸', desc: 'Fragmente eines fremden Gravitationstriebwerks' },
-  xeno_shields: { label: 'Xeno-Schilde', icon: '🛡️', desc: 'Schimmernde Feldemitter einer vergessenen Flotte' },
-  xeno_terraforming: { label: 'Xeno-Terraforming', icon: '🌱', desc: 'Sporenkapseln, die ganze Welten begrünten' },
-  xeno_cognition: { label: 'Xeno-Kognition', icon: '🧠', desc: 'Kristalline Denkmatrizen einer alten Intelligenz' },
-};
+export { XENO_FRAGMENT_META };
 
 /** Fixed fragment & lore per exoplanet (in placement order). */
 const SITE_DEFS: Record<string, { name: string; lore: string; fragment: AlienTechFragmentId }[]> = {
@@ -40,17 +35,38 @@ const SITE_DEFS: Record<string, { name: string; lore: string; fragment: AlienTec
       fragment: 'xeno_terraforming',
     },
   ],
+  // Phase 6C: Xeno-Vael in the neighbor Vael system
+  xeno_vael: [
+    {
+      name: 'Sprungtor-Fragment von Vael',
+      lore: 'Ein zerbrochener Ring aus Kristall und Metall — einst ein Tor zwischen den Sternen.',
+      fragment: 'xeno_propulsion',
+    },
+    {
+      name: 'Chorhalle der Vergessenen',
+      lore: 'Kristallsäulen, die bei Sternenlicht leise Akkorde einer erloschenen Sprache summen.',
+      fragment: 'xeno_cognition',
+    },
+  ],
 };
+
+/** Worlds carrying Xeno-Ruins: the home-system exoplanets plus Xeno-Vael. */
+export const XENO_RUIN_BODY_IDS = [...INTERPLANETARY_BODY_IDS, 'xeno_vael'];
 
 /**
  * Seeds every Xeno-Ruin of the home system from the deterministic exoplanet tile generator,
  * so sites exist before the worlds are discovered. Bodies that already carry tiles (older saves)
  * get the `xeno_relic` deposit & ruin landmark stamped onto the matching tile.
  */
-export function seedXenoSites(worldSeed: number, bodies: CelestialBody[]): XenoSite[] {
+export function seedXenoSites(
+  worldSeed: number,
+  bodies: CelestialBody[],
+  bodyIds: string[] = XENO_RUIN_BODY_IDS,
+  firstId = 1,
+): XenoSite[] {
   const sites: XenoSite[] = [];
   const rng = new SeededRng(worldSeed ^ 0x78656e6f);
-  for (const bodyId of INTERPLANETARY_BODY_IDS) {
+  for (const bodyId of bodyIds) {
     const body = bodies.find((b) => b.id === bodyId);
     const defs = SITE_DEFS[bodyId];
     if (!body || !defs) continue;
@@ -65,7 +81,7 @@ export function seedXenoSites(worldSeed: number, bodies: CelestialBody[]): XenoS
         existing.landmark = 'ancient_ruin';
       }
       sites.push({
-        id: sites.length + 1,
+        id: firstId + sites.length,
         bodyId,
         tileId: rt.id,
         name: def.name,

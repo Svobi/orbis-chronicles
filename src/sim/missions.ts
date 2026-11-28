@@ -1,6 +1,8 @@
+import { contactAliensAtBody, getAlienAtBody, packTradeCargo, resolveAlienArrival } from './alienPowers';
 import { getArtifactBonusesForCiv } from './artifacts';
 import { SpaceHooks, foundColony, getBuildMetal, getTitaniumReserve, pushSpaceMemory } from './colonies';
-import { GOOD_BY_ID, MASTERY_BY_ID, addGood, getGood, getMasteryEfficiency } from './data/economyCatalog';
+import { GOOD_BY_ID, MASTERY_BY_ID, addGood, getGood, getMasteryEfficiency, hasAlienTech } from './data/economyCatalog';
+import { getJumpDistanceLy } from './galaxy';
 import { advanceMastery, syncLegacyStockpile } from './production';
 import { SeededRng } from './rng';
 import {
@@ -23,6 +25,7 @@ export const MISSION_KIND_META: Record<ShipMissionKind, { label: string; icon: s
   expedition: { label: 'Expedition', icon: '🧑‍🚀', crew: 4 },
   colony_ship: { label: 'Kolonieschiff', icon: '🛸', crew: 6 },
   freighter: { label: 'Frachter', icon: '📦', crew: 0 },
+  envoy: { label: 'Gesandtschaft', icon: '🛰️', crew: 3 },
 };
 
 const SHIP_NAMES = ['Morgenröte', 'Ferne Saat', 'Silberpfeil', 'Lichtbringer', 'Sternenkind', 'Himmelsleiter', 'Mondfalter', 'Glutfeder'];
@@ -39,7 +42,24 @@ export const FUSION_TRAVEL_FACTOR = 0.4;
 export const DRIVE_META: Record<PropulsionTier, { label: string; icon: string }> = {
   chemical: { label: 'Chemisch', icon: '🚀' },
   fusion: { label: 'Fusion', icon: '⚛️' },
+  warp: { label: 'Sprung', icon: '🌌' },
 };
+
+/**
+ * Warp drive (Phase 6C): Xeno-Technologie ≥ 55 %, the recovered Xeno-Antrieb fragment and a Sprung-Kern
+ * at the launch site (the core is the reusable heart of the drive — it is not burnt per jump).
+ */
+export function canUseWarpDrive(civ: Civilization, settlement: Settlement): boolean {
+  return (
+    (civ.mastery.xeno_craft ?? 0) >= 55 && hasAlienTech(civ, 'xeno_propulsion') && getGood(settlement.goods, 'warp_core') >= 1
+  );
+}
+
+/** Interstellar jump time: 0.5 years + 0.16 years per light year, faster with Xeno-Technologie (Vael ≈ 0.8 y). */
+export function computeWarpYears(civ: Civilization, distanceLy: number): number {
+  const eff = getMasteryEfficiency(civ.mastery.xeno_craft ?? 0);
+  return Number(Math.max(0.3, (0.5 + distanceLy * 0.16) / Math.max(0.75, eff)).toFixed(3));
+}
 
 /** System position (AU) of a body: moons sit at their parent planet. */
 function systemRadiusAU(state: WorldState, bodyId: CelestialBodyId): number {
@@ -92,7 +112,7 @@ export function canUseFusionDrive(civ: Civilization, settlement: Settlement): bo
   return (civ.mastery.astro_craft ?? 0) >= 55 && getGood(settlement.goods, 'fusion_cell') >= 1;
 }
 
-const FUEL_NEED: Record<ShipMissionKind, number> = { expedition: 3, colony_ship: 4, freighter: 3 };
+const FUEL_NEED: Record<ShipMissionKind, number> = { expedition: 3, colony_ship: 4, freighter: 3, envoy: 3 };
 
 /** Crewed ships also need a hull: 1 Titan-Hülle or 2 Stahl. */
 function needsHull(kind: ShipMissionKind): boolean {
@@ -141,6 +161,28 @@ function packCargo(settlement: Settlement, kind: ShipMissionKind, colony: Offwor
   return cargo;
 }
 
+/** Travel time between two bodies: in-system by rocket/fusion, across star systems by warp jump. */
+function travelYearsBetween(
+  state: WorldState,
+  civ: Civilization,
+  fromBodyId: CelestialBodyId,
+  toBodyId: CelestialBodyId,
+  drive: PropulsionTier,
+): { years: number; drive: PropulsionTier } {
+  const ly = getJumpDistanceLy(state, fromBodyId, toBodyId);
+  if (ly > 0) return { years: computeWarpYears(civ, ly), drive: 'warp' };
+  const inSystem: PropulsionTier = drive === 'warp' ? 'fusion' : drive;
+  return {
+    years: computeTravelYears(
+      civ,
+      getArtifactBonusesForCiv(state, civ).spaceProgressMult,
+      inSystem,
+      getRouteBaseYears(state, fromBodyId, toBodyId),
+    ),
+    drive: inSystem,
+  };
+}
+
 function formatCargo(cargo: GoodsStock): string {
   const parts = Object.entries(cargo)
     .filter(([, v]) => (v ?? 0) > 0)
@@ -171,19 +213,26 @@ export function launchMission(
   hooks: SpaceHooks,
   targetColony: OffworldColony | null = null,
   toBodyId: CelestialBodyId = 'moon',
+  targetAlienId: number | null = null,
 ): ShipMission | null {
   if (!canAffordLaunch(from, kind)) return null;
   const targetBodyId = targetColony?.bodyId ?? toBodyId;
-  const drive: PropulsionTier = canUseFusionDrive(civ, from) ? 'fusion' : 'chemical';
+  // Phase 6C: other star systems are only reachable by warp jump
+  const jumpLy = getJumpDistanceLy(state, 'home', targetBodyId);
+  if (jumpLy > 0 && !canUseWarpDrive(civ, from)) return null;
+  const alien = jumpLy > 0 ? getAlienAtBody(state, targetBodyId, targetAlienId) : null;
+  if (alien && kind === 'freighter' && !alien.wants.some((id) => Math.floor(getGood(from.goods, id) * 0.5) >= 1)) return null;
+  const drive: PropulsionTier = jumpLy > 0 ? 'warp' : canUseFusionDrive(civ, from) ? 'fusion' : 'chemical';
   payLaunch(from, kind);
   if (drive === 'fusion') addGood(from.goods, 'fusion_cell', -1);
-  const cargo = packCargo(from, kind, targetColony);
+  const cargo = alien ? packTradeCargo(from, alien) : packCargo(from, kind, targetColony);
   syncLegacyStockpile(from);
 
   const now = getYearFraction(state);
   const flights = state.missions.filter((m) => m.civId === civ.id).length;
-  const routeYears = getRouteBaseYears(state, 'home', targetBodyId);
-  const failChance = getLaunchFailureChance(civ, drive, routeYears > MOON_ROUTE_YEARS);
+  const routeYears = jumpLy > 0 ? computeWarpYears(civ, jumpLy) : getRouteBaseYears(state, 'home', targetBodyId);
+  // Warp jumps (Xeno-Technologie >= 55 %) never misfire
+  const failChance = drive === 'warp' ? 0 : getLaunchFailureChance(civ, drive, routeYears > MOON_ROUTE_YEARS);
   const skillBefore = Math.round(civ.mastery.astro_craft);
   const meta = MISSION_KIND_META[kind];
   const mission: ShipMission = {
@@ -198,12 +247,16 @@ export function launchMission(
     targetColonyId: targetColony?.id ?? null,
     launchYear: Number(now.toFixed(3)),
     arrivalYear: Number(
-      (now + computeTravelYears(civ, getArtifactBonusesForCiv(state, civ).spaceProgressMult, drive, routeYears)).toFixed(3),
+      (
+        now +
+        (drive === 'warp' ? routeYears : computeTravelYears(civ, getArtifactBonusesForCiv(state, civ).spaceProgressMult, drive, routeYears))
+      ).toFixed(3),
     ),
     cargo,
     crew: meta.crew,
     drive,
     note: '',
+    targetAlienId: alien?.id ?? null,
   };
   const homeTile = state.tiles[from.tileId] ?? null;
 
@@ -224,7 +277,8 @@ export function launchMission(
 
   const eta = (mission.arrivalYear - mission.launchYear).toFixed(2);
   const target = state.celestialBodies.find((b) => b.id === targetBodyId);
-  const targetLabel = targetBodyId === 'moon' ? 'zum Mond' : `nach ${target?.name ?? targetBodyId}`;
+  const targetLabel =
+    targetBodyId === 'moon' ? 'zum Mond' : alien ? `zur ${alien.name} (${jumpLy} Lj)` : `nach ${target?.name ?? targetBodyId}`;
   const msg = `${DRIVE_META[drive].icon} ${civ.name} startet ${meta.label} „${mission.name}“ von ${from.name} ${targetLabel} (${DRIVE_META[drive].label}-Antrieb, Ankunft in ~${eta} Jahren, Fracht: ${formatCargo(cargo)})`;
   pushSpaceMemory(from.chronicle, { year: state.year, icon: '🚀', text: `Start der „${mission.name}“ (${meta.label}).` });
   hooks.onTicker('🚀', msg, homeTile, { civId: civ.id, settlementId: from.id });
@@ -243,6 +297,7 @@ function getReturnHaul(colony: OffworldColony): { good: GoodId; max: number; kee
     { good: 'lunar_titanium', max: 8, keep: getTitaniumReserve(colony) },
     { good: 'dark_crystal', max: 6, keep: 0 },
     { good: 'alien_alloy', max: 4, keep: 0 },
+    { good: 'exotic_matter', max: 4, keep: 0 },
   ];
 }
 
@@ -266,6 +321,7 @@ export function launchReturnFreighter(
   if (Object.keys(cargo).length === 0) return null;
   const now = getYearFraction(state);
   const flights = state.missions.filter((m) => m.civId === civ.id).length;
+  const travel = travelYearsBetween(state, civ, colony.bodyId, 'home', drive);
   const mission: ShipMission = {
     id: hooks.nextId(),
     civId: civ.id,
@@ -277,20 +333,10 @@ export function launchReturnFreighter(
     fromSettlementId: homeSettlementId,
     targetColonyId: colony.id,
     launchYear: Number(now.toFixed(3)),
-    arrivalYear: Number(
-      (
-        now +
-        computeTravelYears(
-          civ,
-          getArtifactBonusesForCiv(state, civ).spaceProgressMult,
-          drive,
-          getRouteBaseYears(state, colony.bodyId, 'home'),
-        )
-      ).toFixed(3),
-    ),
+    arrivalYear: Number((now + travel.years).toFixed(3)),
     cargo,
     crew: 0,
-    drive,
+    drive: travel.drive,
     note: '',
   };
   pushSpaceMemory(colony.chronicle, { year: state.year, icon: '📦', text: `Frachter heimwärts: ${formatCargo(cargo)}` }, 24);
@@ -318,7 +364,7 @@ export function launchColonySupplyFreighter(
   const meltIce = Math.min(ice, Math.max(0, Math.ceil((water + reserve - getGood(source.goods, 'water')) / 2)));
   addGood(source.goods, 'water_ice', -meltIce);
   addGood(source.goods, 'water', meltIce * 2 - water);
-  const drive: PropulsionTier = civ.mastery.astro_craft >= 55 ? 'fusion' : 'chemical';
+  const travel = travelYearsBetween(state, civ, source.bodyId, target.bodyId, civ.mastery.astro_craft >= 55 ? 'fusion' : 'chemical');
   const now = getYearFraction(state);
   const flights = state.missions.filter((m) => m.civId === civ.id).length;
   const mission: ShipMission = {
@@ -332,20 +378,10 @@ export function launchColonySupplyFreighter(
     fromSettlementId: null,
     targetColonyId: target.id,
     launchYear: Number(now.toFixed(3)),
-    arrivalYear: Number(
-      (
-        now +
-        computeTravelYears(
-          civ,
-          getArtifactBonusesForCiv(state, civ).spaceProgressMult,
-          drive,
-          getRouteBaseYears(state, source.bodyId, target.bodyId),
-        )
-      ).toFixed(3),
-    ),
+    arrivalYear: Number((now + travel.years).toFixed(3)),
     cargo: { water },
     crew: 0,
-    drive,
+    drive: travel.drive,
     note: '',
   };
   pushSpaceMemory(source.chronicle, { year: state.year, icon: '🧊', text: `Eisfrachter mit ${water}× 💧 an ${target.name} entsandt.` }, 24);
@@ -404,6 +440,27 @@ function resolveArrival(state: WorldState, mission: ShipMission, hooks: SpaceHoo
     return;
   }
 
+  // Phase 6C: arrival in an alien star system — first contact & physical barter, then the jump home
+  const alien = getAlienAtBody(state, mission.toBodyId, mission.targetAlienId ?? null);
+  if (alien) {
+    const { note, returnCargo } = resolveAlienArrival(
+      state,
+      civ,
+      mission.toBodyId,
+      mission.cargo,
+      mission.kind === 'envoy',
+      mission.targetAlienId ?? null,
+      hooks,
+    );
+    mission.note = note;
+    advanceMastery(state, civ, 'astro_craft', 0.6, null, hooks);
+    if (Object.keys(returnCargo).length > 0) launchInterstellarReturn(state, civ, mission, returnCargo, hooks);
+    return;
+  }
+  if (getJumpDistanceLy(state, 'home', mission.toBodyId) > 0) {
+    contactAliensAtBody(state, civ, mission.toBodyId, hooks, 'Sprungschiff');
+  }
+
   // Outbound: expedition founds a colony; colony ships & freighters resupply it
   let colony =
     state.colonies.find((c) => c.id === mission.targetColonyId) ??
@@ -435,6 +492,37 @@ function resolveArrival(state: WorldState, mission: ShipMission, hooks: SpaceHoo
   if (colony && mission.kind === 'freighter') {
     launchReturnFreighter(state, civ, colony, mission.fromSettlementId, hooks, mission.drive ?? 'chemical');
   }
+}
+
+/** Warp freighter carrying traded alien goods (and unsold cargo) back to the home capital. */
+function launchInterstellarReturn(
+  state: WorldState,
+  civ: Civilization,
+  outbound: ShipMission,
+  cargo: GoodsStock,
+  hooks: SpaceHooks,
+): ShipMission {
+  const now = getYearFraction(state);
+  const mission: ShipMission = {
+    id: hooks.nextId(),
+    civId: civ.id,
+    kind: 'freighter',
+    status: 'en_route',
+    name: `${outbound.name} (Heimsprung)`,
+    fromBodyId: outbound.toBodyId,
+    toBodyId: 'home',
+    fromSettlementId: outbound.fromSettlementId,
+    targetColonyId: null,
+    launchYear: Number(now.toFixed(3)),
+    arrivalYear: Number((now + computeWarpYears(civ, getJumpDistanceLy(state, outbound.toBodyId, 'home'))).toFixed(3)),
+    cargo,
+    crew: 0,
+    drive: 'warp',
+    note: '',
+    targetAlienId: outbound.targetAlienId ?? null,
+  };
+  addMission(state, mission);
+  return mission;
 }
 
 /** Resolves every mission whose arrival time has passed (cheap; safe to call every tick). */

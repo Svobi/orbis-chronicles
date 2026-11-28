@@ -65,8 +65,11 @@ export interface TopHudProps {
   activeBodyId: CelestialBodyId;
   onSelectBody: (bodyId: CelestialBodyId) => void;
   /** Phase 6B: 3D system map toggle ('system' highlights the button; ESC returns to 'surface') */
-  viewMode?: 'surface' | 'system';
+  viewMode?: 'surface' | 'system' | 'galaxy';
   onToggleSystemMap?: () => void;
+  /** Phase 6C: 3D galaxy map toggle (shown from Epoch 7 or once a neighbor system is discovered) */
+  galaxyAvailable?: boolean;
+  onToggleGalaxyMap?: () => void;
   /** Citizens with health < 25 from starvation, dehydration or freezing */
   criticalSurvivalCount?: number;
   /** Jumps the camera to a critically deprived citizen/settlement */
@@ -251,6 +254,8 @@ export function TopHud({
   onSelectBody,
   viewMode = 'surface',
   onToggleSystemMap,
+  galaxyAvailable = false,
+  onToggleGalaxyMap,
   criticalSurvivalCount = 0,
   onFocusCriticalCitizen,
 }: TopHudProps) {
@@ -415,6 +420,26 @@ export function TopHud({
             >
               <span className="leading-none">🪐</span>
               <span className="hidden 2xl:inline">Systemkarte</span>
+            </button>
+          )}
+          {galaxyAvailable && onToggleGalaxyMap && (
+            <button
+              type="button"
+              onClick={onToggleGalaxyMap}
+              aria-pressed={viewMode === 'galaxy'}
+              className={`flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition cursor-pointer ${
+                viewMode === 'galaxy'
+                  ? 'border-[#67d4f1]/60 bg-[#67d4f1]/15 text-[#67d4f1] hover:bg-[#67d4f1]/25'
+                  : 'border-[#2a384a] bg-[#1a2330]/80 text-[#eef4fa] hover:border-[#67d4f1]/60'
+              }`}
+              title={
+                viewMode === 'galaxy'
+                  ? 'Zurück zur Planetenansicht (ESC)'
+                  : 'Galaxie: Nachbarsterne, Alien-Territorien & Sprungrouten in 3D — Stern anklicken zum Besuchen'
+              }
+            >
+              <span className="leading-none">🌌</span>
+              <span className="hidden 2xl:inline">Galaxie</span>
             </button>
           )}
         </div>

@@ -1,4 +1,4 @@
-import { GoodId, GoodsStock, MasteryDomainId, MasteryMap, ResourceType } from '../types';
+import { AlienTechFragmentId, Civilization, GoodId, GoodsStock, MasteryDomainId, MasteryMap, ResourceType } from '../types';
 
 export type GoodCategory = 'basic' | 'animal_nature' | 'craft' | 'metal_fuel' | 'luxury' | 'space' | 'xeno';
 
@@ -105,6 +105,11 @@ export const GOOD_CATALOG: GoodMeta[] = [
   { id: 'dark_crystal', label: 'Dunkler Kristall', icon: '🔷', category: 'space', spoilRate: 0, tradeValue: 44 },
   { id: 'quantum_core', label: 'Quanten-Kern', icon: '💠', category: 'space', spoilRate: 0, tradeValue: 60 },
   { id: 'alien_alloy', label: 'Alien-Legierung', icon: '🛸', category: 'xeno', spoilRate: 0, tradeValue: 55 },
+  // Phase 6C: Interstellar & xeno goods
+  { id: 'exotic_matter', label: 'Exotische Materie', icon: '🌀', category: 'xeno', spoilRate: 0, tradeValue: 70 },
+  { id: 'warp_core', label: 'Sprung-Kern', icon: '🌌', category: 'xeno', spoilRate: 0, tradeValue: 90 },
+  { id: 'terraform_seed', label: 'Terraform-Saat', icon: '🌱', category: 'xeno', spoilRate: 0, tradeValue: 65 },
+  { id: 'xeno_luxury', label: 'Fremdwelt-Kostbarkeit', icon: '✨', category: 'xeno', spoilRate: 0, tradeValue: 50 },
 ];
 
 export const GOOD_BY_ID = new Map<GoodId, GoodMeta>(GOOD_CATALOG.map((g) => [g.id, g]));
@@ -421,6 +426,7 @@ export function getDepositCategory(resource: ResourceType): DepositCategory | nu
     case 'crystal':
     case 'dark_crystal':
     case 'xeno_relic':
+    case 'exotic_matter':
       return 'ore';
     default:
       return null;
@@ -460,6 +466,8 @@ const DEPOSIT_MAX_CAPACITY: Record<Exclude<ResourceType, 'none'>, number> = {
   water_ice: 600,
   dark_crystal: 500,
   xeno_relic: 350,
+  // Phase 6C: neighbor star systems
+  exotic_matter: 300,
 };
 
 export function getDepositMaxCapacity(resource: ResourceType): number {
@@ -708,6 +716,14 @@ export const DEPOSIT_HARVEST_TABLE: Partial<Record<ResourceType, DepositHarvestD
     baseYield: 1,
     depleteFactor: 0.7,
   },
+  // Phase 6C: Exotische Materie (Xeno-Vael & neighbor systems)
+  exotic_matter: {
+    deposit: 'exotic_matter',
+    primaryGood: 'exotic_matter',
+    domain: 'xeno_craft',
+    baseYield: 1,
+    depleteFactor: 0.75,
+  },
 };
 
 export interface ProductionRecipe {
@@ -725,6 +741,8 @@ export interface ProductionRecipe {
   skillGain: number;
   /** CO2 delta per execution (+ emits, - cleans) */
   co2Delta?: number;
+  /** Phase 6C: alien technology fragment the civ must have recovered */
+  requiresAlienTech?: AlienTechFragmentId;
 }
 
 /**
@@ -1185,7 +1203,61 @@ export const PRODUCTION_RECIPES: ProductionRecipe[] = [
     baseOutput: 1,
     skillGain: 0.25,
   },
+
+  // Phase 6C: Interstellar chains (Epoch 8–9)
+  {
+    id: 'forge_warp_core',
+    label: 'Sprung-Kern schmieden',
+    domain: 'xeno_craft',
+    minSkill: 55,
+    minEpoch: 8,
+    inputs: { alien_alloy: 2, quantum_core: 1, precision_optics: 2, starmetal: 2 },
+    outputGood: 'warp_core',
+    baseOutput: 1,
+    skillGain: 0.3,
+    requiresAlienTech: 'xeno_propulsion',
+  },
+  {
+    id: 'culture_terraform_seed',
+    label: 'Terraform-Saat kultivieren',
+    domain: 'terraform_craft',
+    minSkill: 40,
+    minEpoch: 8,
+    inputs: { water: 3, dung: 2, medicine: 1, alien_alloy: 1 },
+    outputGood: 'terraform_seed',
+    baseOutput: 2,
+    skillGain: 0.4,
+  },
+  {
+    id: 'synth_alien_alloy',
+    label: 'Alien-Legierung synthetisieren',
+    domain: 'xeno_craft',
+    minSkill: 85,
+    minEpoch: 9,
+    inputs: { lunar_titanium: 2, exotic_matter: 1, starmetal: 1 },
+    outputGood: 'alien_alloy',
+    baseOutput: 2,
+    skillGain: 0.25,
+  },
 ];
+
+export const XENO_FRAGMENT_META: Record<AlienTechFragmentId, { label: string; icon: string; desc: string }> = {
+  xeno_propulsion: { label: 'Xeno-Antrieb', icon: '🛸', desc: 'Fragmente eines fremden Gravitationstriebwerks' },
+  xeno_shields: { label: 'Xeno-Schilde', icon: '🛡️', desc: 'Schimmernde Feldemitter einer vergessenen Flotte' },
+  xeno_terraforming: { label: 'Xeno-Terraforming', icon: '🌱', desc: 'Sporenkapseln, die ganze Welten begrünten' },
+  xeno_cognition: { label: 'Xeno-Kognition', icon: '🧠', desc: 'Kristalline Denkmatrizen einer alten Intelligenz' },
+};
+
+/** True when the civ recovered this alien fragment (stored by label since Phase 6B; ids accepted too). */
+export function hasAlienTech(civ: Civilization, fragment: AlienTechFragmentId): boolean {
+  return civ.alienTechs.includes(fragment) || civ.alienTechs.includes(XENO_FRAGMENT_META[fragment].label);
+}
+
+/** Epoch, mastery & alien-fragment requirements of a recipe (inputs are checked separately). */
+export function meetsRecipeRequirements(civ: Civilization, recipe: ProductionRecipe): boolean {
+  if (civ.epoch < recipe.minEpoch || civ.mastery[recipe.domain] < recipe.minSkill) return false;
+  return !recipe.requiresAlienTech || hasAlienTech(civ, recipe.requiresAlienTech);
+}
 
 /** Helper to read stock safely. */
 export function getGood(goods: GoodsStock, id: GoodId): number {

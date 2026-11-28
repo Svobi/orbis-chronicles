@@ -5,6 +5,7 @@ import { createInitialMastery } from './data/economyCatalog';
 import { MAX_ACTIVE_DECREES, MAX_OFFERED_DECREES, fillDecreeOffers } from './decrees';
 import { SeededRng } from './rng';
 import { CelestialBody, Civilization, ShipMission, WorldState } from './types';
+import { generateGalaxy } from './galaxy';
 import { seedXenoSites } from './xeno';
 
 export const SAVE_STORAGE_KEY = 'orbis_world_save_v1';
@@ -69,6 +70,12 @@ export function deserializeSaveFile(rawJson: string): { world: WorldState; deck:
     : null;
 
   const celestialBodies = migrateBodies(parsed.world.celestialBodies ?? defaultBodies, defaultBodies);
+  const galaxy = generateGalaxy(parsed.world.seed);
+  const savedSites = parsed.world.xenoSites ?? seedXenoSites(parsed.world.seed, celestialBodies);
+  // Phase 6C: Xeno-Vael ruins are appended to pre-6C saves
+  const vaelSites = savedSites.some((x) => x.bodyId === 'xeno_vael')
+    ? []
+    : seedXenoSites(parsed.world.seed, celestialBodies, ['xeno_vael'], Math.max(0, ...savedSites.map((x) => x.id)) + 1);
 
   const world: WorldState = {
     ...(parsed.world as Omit<WorldState, 'dirtyTiles'>),
@@ -94,13 +101,18 @@ export function deserializeSaveFile(rawJson: string): { world: WorldState; deck:
     colonies: (parsed.world.colonies ?? []).map((c) => ({ ...c, bodyId: renameLegacyBodyId(c.bodyId) })),
     missions: (parsed.world.missions ?? []).map(migrateMission),
     // Phase 6B: Xeno-Ruins (older saves get the deterministic ruins of their seed)
-    xenoSites: (parsed.world.xenoSites ?? seedXenoSites(parsed.world.seed, celestialBodies)).map((x) => ({
+    xenoSites: [...savedSites, ...vaelSites].map((x) => ({
       ...x,
       // Per-civ excavation: early 6B saves only tracked the first excavator
       progressByCivId: x.progressByCivId ?? (x.excavatedByCivId !== null ? { [x.excavatedByCivId]: 100 } : {}),
       recoveredByCivIds: x.recoveredByCivIds ?? (x.excavatedByCivId !== null ? [x.excavatedByCivId] : []),
     })),
     civilizations: (parsed.world.civilizations ?? []).map(migrateCiv),
+    // Phase 6C: galaxy, alien powers & xeno diplomacy (pre-6C saves get the deterministic galaxy of their seed)
+    starSystems: parsed.world.starSystems ?? galaxy.starSystems,
+    alienPowers: parsed.world.alienPowers ?? galaxy.alienPowers,
+    xenoRelations: parsed.world.xenoRelations ?? [],
+    peacefulGalaxy: parsed.world.peacefulGalaxy ?? false,
     // Multi-hex cities: older saves have no expanded district hexes
     settlements: (parsed.world.settlements ?? []).map((s) => ({ ...s, districtTileIds: s.districtTileIds ?? [] })),
     // Fügungen overhaul: max 3 active decrees + 5-slot draft pool
@@ -113,9 +125,11 @@ export function deserializeSaveFile(rawJson: string): { world: WorldState; deck:
   return { world, deck: normalizeDeck(parsed.deck) };
 }
 
-/** Phase 6B renamed the ice world `kryos_exo` → `kryos_ii`. */
+/** Phase 6B renamed the ice world `kryos_exo` → `kryos_ii`; Phase 6C renamed `xeno_exo` → `xeno_vael`. */
+const LEGACY_BODY_IDS: Record<string, string> = { kryos_exo: 'kryos_ii', xeno_exo: 'xeno_vael' };
+
 function renameLegacyBodyId(id: string): string {
-  return id === 'kryos_exo' ? 'kryos_ii' : id;
+  return LEGACY_BODY_IDS[id] ?? id;
 }
 
 /**
@@ -124,9 +138,13 @@ function renameLegacyBodyId(id: string): string {
  */
 function migrateBodies(saved: CelestialBody[], defaults: CelestialBody[]): CelestialBody[] {
   const renamed = saved.map((b) => {
-    if (b.id !== 'kryos_exo') return b;
-    const def = defaults.find((d) => d.id === 'kryos_ii');
-    return def ? { ...def, discovered: b.discovered, scanProgress: b.scanProgress, tiles: b.tiles } : b;
+    const newId = LEGACY_BODY_IDS[b.id];
+    if (!newId) return b;
+    const def = defaults.find((d) => d.id === newId);
+    if (!def) return b;
+    // Xeno-Vael got a new tile profile (Exotische Materie & ruins): its tiles are re-materialized on discovery
+    const tiles = newId === 'xeno_vael' ? [] : b.tiles;
+    return { ...def, discovered: newId === 'xeno_vael' ? false : b.discovered, scanProgress: b.scanProgress, tiles };
   });
   const byId = new Map(renamed.map((b) => [b.id, b]));
   const ordered = defaults.map((d) => byId.get(d.id) ?? d);

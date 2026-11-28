@@ -94,6 +94,7 @@ const RESOURCE_OVERLAY_COLORS: Record<Exclude<ResourceType, 'none'>, number> = {
   water_ice: 0xbae6fd,
   dark_crystal: 0x6366f1,
   xeno_relic: 0x34d399,
+  exotic_matter: 0xd946ef,
 };
 
 interface CloudRig {
@@ -1742,7 +1743,11 @@ export class PlanetMeshController {
         return 0xf43f5e;
       case 'spawn_helium3':
       case 'observatory_lens':
+      case 'drive_breakthrough':
+      case 'first_contact_signal':
         return 0x22d3ee;
+      case 'spawn_water_ice':
+        return 0xbae6fd;
       case 'spawn_lunar_titanium':
         return 0xc7d2fe;
       case 'supply_capsule':

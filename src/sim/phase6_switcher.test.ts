@@ -52,7 +52,7 @@ describe('Phase 6: Celestial Body Switcher (Startplanet ↔ Mond + discoverable 
     }
 
     const locked = s.celestialBodies.filter((b) => !b.discovered).map((b) => b.id);
-    expect(locked).toEqual(['ares_exo', 'pyros', 'kryos_ii', 'xeno_exo']);
+    expect(locked).toEqual(['ares_exo', 'pyros', 'kryos_ii', 'xeno_vael', 'velari_haven', 'lithari_spire', 'custodes_vault']);
     for (const id of locked) {
       const body = s.celestialBodies.find((b) => b.id === id)!;
       expect(body.tiles).toHaveLength(0);
@@ -143,7 +143,7 @@ describe('Phase 6: Celestial Body Switcher (Startplanet ↔ Mond + discoverable 
     delete legacy.world.celestialBodies;
     const migrated = deserializeSaveFile(JSON.stringify(legacy)).world;
     expect(migrated.activeBodyId).toBe('home');
-    expect(migrated.celestialBodies.map((b) => b.id)).toEqual(['home', 'moon', 'ares_exo', 'pyros', 'kryos_ii', 'xeno_exo']);
+    expect(migrated.celestialBodies.map((b) => b.id)).toEqual(['home', 'moon', 'ares_exo', 'pyros', 'kryos_ii', 'xeno_vael', 'velari_haven', 'lithari_spire', 'custodes_vault']);
     expect(migrated.celestialBodies[0].name).toBe('Gaia Prime');
   });
 });

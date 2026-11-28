@@ -21,6 +21,7 @@ const BODY_COLORS: Record<CelestialBody['kind'], number> = {
   volcanic_exo: 0xe0663a,
   ice_exo: 0xcfe9f7,
   alien_exo: 0x34d399,
+  alien_home: 0xa78bfa,
 };
 
 const BODY_RADII: Record<CelestialBody['kind'], number> = {
@@ -30,6 +31,7 @@ const BODY_RADII: Record<CelestialBody['kind'], number> = {
   volcanic_exo: 0.34,
   ice_exo: 0.44,
   alien_exo: 0.4,
+  alien_home: 0.42,
 };
 
 interface BodyVisual {
@@ -41,7 +43,7 @@ interface BodyVisual {
 }
 
 /** Radial-gradient canvas texture (finite alpha everywhere — HDR-bloom safe). */
-function makeGlowTexture(inner: string, outer: string): THREE.CanvasTexture {
+export function makeGlowTexture(inner: string, outer: string): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 128;
   canvas.height = 128;
@@ -57,7 +59,7 @@ function makeGlowTexture(inner: string, outer: string): THREE.CanvasTexture {
   return tex;
 }
 
-function makeLabelTexture(text: string, color: string): THREE.CanvasTexture {
+export function makeLabelTexture(text: string, color: string): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 256;
   canvas.height = 64;

@@ -10,7 +10,7 @@ import {
   getEffectiveCardCost,
 } from '../sim/cards';
 
-export type ActionDrawerId = 'decrees' | 'creation' | 'artifacts' | 'museum' | 'civs' | 'space' | null;
+export type ActionDrawerId = 'decrees' | 'creation' | 'artifacts' | 'museum' | 'civs' | 'space' | 'xeno' | null;
 
 export interface ActiveDecreeChip {
   key: string;
@@ -39,6 +39,10 @@ export interface ActionToolbarProps {
   /** Phase 6A: show the 🚀 Raumfahrt button (Epoch 5+, spaceport, mission or colony exists) */
   spaceProgramVisible: boolean;
   activeMissionCount: number;
+  /** Phase 6C: show the 👽 Xeno button (Epoch 7+, any alien contacted or any xeno site excavated) */
+  xenoVisible?: boolean;
+  contactedAlienCount?: number;
+  onOpenXeno?: () => void;
   onSelectCard: (handUid: string | null) => void;
   onTriggerInstantCard: (handUid: string) => void;
   onRecycleCard: (handUid: string) => void;
@@ -67,6 +71,9 @@ export function ActionToolbar({
   museumCount,
   spaceProgramVisible,
   activeMissionCount,
+  xenoVisible = false,
+  contactedAlienCount = 0,
+  onOpenXeno,
   onSelectCard,
   onTriggerInstantCard,
   onRecycleCard,
@@ -415,6 +422,20 @@ export function ActionToolbar({
                 <span className={countPillClass(activeDrawer === 'space')}>
                   ({activeMissionCount})
                 </span>
+              </button>
+            )}
+
+            {xenoVisible && onOpenXeno && (
+              <button
+                type="button"
+                onClick={onOpenXeno}
+                aria-pressed={activeDrawer === 'xeno'}
+                title={`Xeno-Diplomatie: Alien-Mächte, Erstkontakt & Gesten (${contactedAlienCount} kontaktiert)`}
+                className={toolButtonClass(activeDrawer === 'xeno')}
+              >
+                <span>👽</span>
+                <span>Xeno</span>
+                <span className={countPillClass(activeDrawer === 'xeno')}>({contactedAlienCount})</span>
               </button>
             )}
           </div>

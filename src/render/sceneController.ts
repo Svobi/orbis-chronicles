@@ -10,11 +10,12 @@ import { CelestialBodyId, OverlayMode, SelectionTarget, WorldActionId } from '..
 import { Vec3, angleBetween3, norm3 } from '../sim/vec3';
 import { PLANET_RADIUS } from '../sim/worldGen';
 import { DioramaRenderer } from './dioramaRenderer';
+import { GalaxyMapController } from './galaxyMap';
 import { OrbitalCamera } from './orbitalCamera';
 import { PlanetMeshController } from './planetMesh';
 import { SystemMapController } from './systemMap';
 
-export type SceneViewMode = 'surface' | 'system';
+export type SceneViewMode = 'surface' | 'system' | 'galaxy';
 
 export interface SceneControllerCallbacks {
   onSelect: (target: SelectionTarget) => void;
@@ -22,6 +23,8 @@ export interface SceneControllerCallbacks {
   onCameraAltitudeChange?: (orbitalFactor: number) => void;
   /** Phase 6B: a discovered body was clicked on the 3D system map */
   onSelectBodyFromSystemMap?: (bodyId: CelestialBodyId) => void;
+  /** Phase 6C: a discovered star system was clicked on the 3D galaxy map */
+  onSelectSystemFromGalaxyMap?: (systemId: string) => void;
 }
 
 const PICK_SPHERE_RADIUS = PLANET_RADIUS + 0.1;
@@ -75,6 +78,7 @@ export class SceneController {
   private readonly composer: EffectComposer;
   private readonly renderPass: RenderPass;
   private readonly systemMap: SystemMapController;
+  private readonly galaxyMap: GalaxyMapController;
   private viewMode: SceneViewMode = 'surface';
   private readonly composerTarget: THREE.WebGLRenderTarget;
   private readonly bloomPass: UnrealBloomPass;
@@ -212,6 +216,9 @@ export class SceneController {
     this.systemMap = new SystemMapController(this.engine, this.renderer.domElement, {
       onSelectBodyFromSystemMap: (bodyId) => this.callbacks.onSelectBodyFromSystemMap?.(bodyId),
     });
+    this.galaxyMap = new GalaxyMapController(this.engine, this.renderer.domElement, {
+      onSelectSystemFromGalaxyMap: (systemId) => this.callbacks.onSelectSystemFromGalaxyMap?.(systemId),
+    });
 
     // Smoothly welcome the player onto the starting civilization's capital settlement!
     this.focusInitialCapital(true);
@@ -240,17 +247,23 @@ export class SceneController {
     return this.viewMode;
   }
 
-  /** Toggles between the planet surface scene and the interactive 3D system map (same renderer & bloom chain). */
+  /**
+   * Switches between the planet surface, the 3D system map and the 3D galaxy map. All three share one
+   * renderer & bloom chain; only the active map listens to pointer input, so no WebGL resources leak.
+   */
   public setViewMode(mode: SceneViewMode): void {
     if (this.viewMode === mode) return;
     this.viewMode = mode;
-    const system = mode === 'system';
-    this.orbitalCamera.setInputEnabled(!system);
-    this.systemMap.setActive(system);
-    this.renderPass.scene = system ? this.systemMap.scene : this.scene;
-    this.renderPass.camera = system ? this.systemMap.camera : this.camera;
-    if (system) this.planetMesh.setHoveredTile(null, this.activeAction);
-    this.renderer.domElement.style.cursor = system ? 'grab' : '';
+    const onMap = mode !== 'surface';
+    this.orbitalCamera.setInputEnabled(!onMap);
+    this.systemMap.setActive(mode === 'system');
+    this.galaxyMap.setActive(mode === 'galaxy');
+    const view =
+      mode === 'system' ? this.systemMap : mode === 'galaxy' ? this.galaxyMap : { scene: this.scene, camera: this.camera };
+    this.renderPass.scene = view.scene;
+    this.renderPass.camera = view.camera;
+    if (onMap) this.planetMesh.setHoveredTile(null, this.activeAction);
+    this.renderer.domElement.style.cursor = onMap ? 'grab' : '';
   }
 
   public setActiveAction(action: WorldActionId): void {
@@ -367,6 +380,7 @@ export class SceneController {
 
     this.orbitalCamera.dispose();
     this.systemMap.dispose();
+    this.galaxyMap.dispose();
     this.planetMesh.dispose();
     this.diorama.dispose();
     this.composer.dispose();
@@ -420,6 +434,12 @@ export class SceneController {
       this.systemMap.update();
       if (this.bloomEnabled) this.composer.render();
       else this.renderer.render(this.systemMap.scene, this.systemMap.camera);
+      return;
+    }
+    if (this.viewMode === 'galaxy') {
+      this.galaxyMap.update(dt);
+      if (this.bloomEnabled) this.composer.render();
+      else this.renderer.render(this.galaxyMap.scene, this.galaxyMap.camera);
       return;
     }
 
@@ -515,7 +535,7 @@ export class SceneController {
   }
 
   private readonly handlePointerMove = (e: PointerEvent): void => {
-    if (this.viewMode === 'system') return;
+    if (this.viewMode !== 'surface') return;
     if (this.orbitalCamera.isPointerDragging()) {
       this.renderer.domElement.style.cursor = 'grabbing';
       this.planetMesh.setHoveredTile(null, this.activeAction);
@@ -540,7 +560,7 @@ export class SceneController {
   };
 
   private readonly handlePointerDown = (e: PointerEvent): void => {
-    if (e.button !== 0 || this.viewMode === 'system') return;
+    if (e.button !== 0 || this.viewMode !== 'surface') return;
     this.pointerDown = true;
     this.pointerDownX = e.clientX;
     this.pointerDownY = e.clientY;
@@ -628,5 +648,6 @@ export class SceneController {
     this.renderer.setSize(width, height);
     this.composer.setSize(width, height);
     this.systemMap.resize(width, height);
+    this.galaxyMap.resize(width, height);
   }
 }

@@ -207,16 +207,34 @@ const EXO_PROFILES: Record<ExoKind, ExoProfile> = {
     ],
     xenoRuins: [1, 1],
   },
+  // Xeno-Vael (Phase 6C): glowing crystal forests over relic fields, rich in Exotische Materie
   alien_exo: {
     tempBase: 26,
     tempLatSwing: 30,
     classify: (e, n) => (e > 0.55 ? 'volcanic' : n > 0.05 ? 'forest' : 'lunar_crater'),
     deposits: [
-      { resource: 'crystal', chance: 0.06, min: 450, max: 650 },
-      { resource: 'starmetal', chance: 0.025, min: 350, max: 450 },
-      { resource: 'lunar_titanium', chance: 0.03, min: 400, max: 700 },
+      { resource: 'exotic_matter', chance: 0.035, min: 180, max: 300 },
+      { resource: 'dark_crystal', chance: 0.04, min: 300, max: 500 },
+      { resource: 'crystal', chance: 0.04, min: 450, max: 650 },
+      { resource: 'starmetal', chance: 0.02, min: 350, max: 450 },
     ],
-    guaranteed: [],
+    guaranteed: [
+      { resource: 'exotic_matter', min: 180, max: 300 },
+      { resource: 'dark_crystal', min: 300, max: 500 },
+    ],
+    xenoRuins: [1, 2],
+  },
+  // Alien homeworlds (Phase 6C): inhabited, ruin-free worlds of the living alien powers
+  alien_home: {
+    tempBase: 18,
+    tempLatSwing: 40,
+    classify: (e, n) => (e > 0.6 ? 'mountain' : n > 0 ? 'forest' : 'grassland'),
+    deposits: [
+      { resource: 'crystal', chance: 0.05, min: 450, max: 650 },
+      { resource: 'exotic_matter', chance: 0.02, min: 180, max: 300 },
+      { resource: 'starmetal', chance: 0.02, min: 350, max: 450 },
+    ],
+    guaranteed: [{ resource: 'crystal', min: 450, max: 650 }],
     xenoRuins: [0, 0],
   },
 };
@@ -306,6 +324,9 @@ export const OBSERVATORY_SCAN_ORDER: CelestialBody['id'][] = ['ares_exo', 'pyros
 /** Exoplanets of the home system reachable by interplanetary colony ships (Phase 6B). */
 export const INTERPLANETARY_BODY_IDS: CelestialBody['id'][] = ['ares_exo', 'pyros', 'kryos_ii'];
 
+/** Bodies of the neighbor star systems (Phase 6C) — reachable only by warp jump. */
+export const INTERSTELLAR_BODY_IDS: CelestialBody['id'][] = ['xeno_vael', 'velari_haven', 'lithari_spire', 'custodes_vault'];
+
 /** Startplanet + its 6-Eck-Mond (both discovered) and four locked exoplanets awaiting discovery. */
 export function generateInitialCelestialBodies(seed: number, homePlanetName: string): CelestialBody[] {
   const rng = new SeededRng(seed ^ 0x63656c65);
@@ -388,13 +409,43 @@ export function generateInitialCelestialBodies(seed: number, homePlanetName: str
     },
     {
       ...locked,
-      id: 'xeno_exo',
+      id: 'xeno_vael',
       name: 'Xeno-Vael',
       kind: 'alien_exo',
       icon: '👽',
-      description: 'Eine fremdartige Welt mit leuchtenden Kristallwäldern und Sternen-Erz.',
-      discoveryEpochHint: 'Entdeckbar ab Epoche 8 (Sprungantrieb)',
+      description: 'Eine fremdartige Kristallwelt im Vael-System: leuchtende Wälder, Exotische Materie und uralte Relikte.',
+      discoveryEpochHint: 'Entdeckbar ab Epoche 8 (Vael-System, Sprungantrieb)',
       orbit: { parentId: null, radiusAU: 42000, periodYears: 0, phase: 0 },
+    },
+    {
+      ...locked,
+      id: 'velari_haven',
+      name: 'Velari-Hafen',
+      kind: 'alien_home',
+      icon: '🛸',
+      description: 'Die goldene Handelswelt der Velari-Gilde — Basare im Orbit, Lagerhallen bis zum Horizont.',
+      discoveryEpochHint: 'Entdeckbar ab Epoche 8 (Velari-Handelsstern)',
+      orbit: { parentId: null, radiusAU: 68000, periodYears: 0, phase: 0 },
+    },
+    {
+      ...locked,
+      id: 'lithari_spire',
+      name: 'Lithari-Spitze',
+      kind: 'alien_home',
+      icon: '🔷',
+      description: 'Singende Kristalltürme des Lithari-Chors, die im Takt ferner Sterne schwingen.',
+      discoveryEpochHint: 'Entdeckbar ab Epoche 8 (Lithari-Resonanz)',
+      orbit: { parentId: null, radiusAU: 94000, periodYears: 0, phase: 0 },
+    },
+    {
+      ...locked,
+      id: 'custodes_vault',
+      name: 'Custodes-Gewölbe',
+      kind: 'alien_home',
+      icon: '⚙️',
+      description: "Ein silbernes Archivgewölbe am Rand des Sektors, bewacht von Custodes und beäugt von der Krr'ath-Hegemonie.",
+      discoveryEpochHint: "Entdeckbar ab Epoche 8 (Krr'ath-Rand)",
+      orbit: { parentId: null, radiusAU: 125000, periodYears: 0, phase: 0 },
     },
   ];
 }

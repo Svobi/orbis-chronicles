@@ -12,6 +12,8 @@ export interface GameSettings {
   showAtmosphere: boolean;
   enableBloom: boolean;
   cameraSensitivity: number; // 0.5..2.0
+  /** Phase 6C: Friedliche Galaxie — no alien conflicts & raids (synced into engine.state.peacefulGalaxy) */
+  peacefulGalaxy: boolean;
 }
 
 export const DEFAULT_SETTINGS: GameSettings = {
@@ -25,6 +27,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   showAtmosphere: true,
   enableBloom: true,
   cameraSensitivity: 1.0,
+  peacefulGalaxy: false,
 };
 
 const STORAGE_KEY = 'orbis_settings_v1';
@@ -228,6 +231,13 @@ export function SettingsModal({
               desc="Klickbare Welt- & Dynastie-Meldungen unten links"
               checked={settings.showTicker}
               onChange={(v) => update('showTicker', v)}
+            />
+
+            <ToggleRow
+              label="🕊️ Friedliche Galaxie"
+              desc="Alien-Mächte führen nie Grenzgefechte oder Überfälle — Diplomatie & Handel bleiben aktiv"
+              checked={settings.peacefulGalaxy}
+              onChange={(v) => update('peacefulGalaxy', v)}
             />
           </section>
         </div>

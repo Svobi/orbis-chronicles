@@ -30,6 +30,7 @@ import {
   getCivPrayerRadiusTiles,
   pickEpochCardWithReason,
 } from './cards';
+import { XenoDiplomacyAction, XENO_ACTION_META, applyXenoDiplomacy, establishFirstContact, findXenoRelation, stepAlienPowersYearly, xenoStatusFromScore } from './alienPowers';
 import { generateInitialCelestialBodies, materializeTiles } from './celestial';
 import {
   CREATION_POWER_BY_ID,
@@ -49,6 +50,7 @@ import {
   getDepositCategory,
   getDepositMaxCapacity,
   getGood,
+  getMasteryCapForEpoch,
   getTotalFood,
 } from './data/economyCatalog';
 import {
@@ -80,6 +82,7 @@ import {
   maybeFoundMythForCiv,
   stepWondersYearly,
 } from './mythsAndWonders';
+import { discoverStarSystem, generateGalaxy, stepGalaxyDiscoveryYearly } from './galaxy';
 import { stepMissionsYearly } from './missions';
 import { CIV_PALETTES, PLANET_NAMES, generateCitizenName, generateCivName, generateSettlementName } from './names';
 import {
@@ -204,6 +207,7 @@ export class WorldEngine {
   ): WorldState {
     const { tiles, clouds } = generatePlanetTiles(seed, planetType, subdivisions);
     const celestialBodies = generateInitialCelestialBodies(seed, planetName);
+    const galaxy = generateGalaxy(seed);
     const state: WorldState = {
       planetName,
       planetType,
@@ -260,6 +264,10 @@ export class WorldEngine {
       colonies: [],
       missions: [],
       xenoSites: seedXenoSites(seed, celestialBodies),
+      starSystems: galaxy.starSystems,
+      alienPowers: galaxy.alienPowers,
+      xenoRelations: [],
+      peacefulGalaxy: false,
       dirtyTiles: new Set<number>(),
       allTilesDirty: true,
     };
@@ -974,6 +982,33 @@ export class WorldEngine {
     stepMissionsYearly(s, hooks);
     stepColoniesYearly(s, this.rng, hooks);
     stepXenoSitesYearly(s, this.rng, hooks);
+    // Phase 6C: deep-space discovery of neighbor stars & living alien politics
+    stepGalaxyDiscoveryYearly(s, hooks);
+    stepAlienPowersYearly(s, this.rng, hooks);
+  }
+
+  /** Phase 6C: Friedliche Galaxie (synced from the settings) disables every alien conflict & raid. */
+  public setPeacefulGalaxy(enabled: boolean): void {
+    this.state.peacefulGalaxy = enabled;
+  }
+
+  /**
+   * Phase 6C: player diplomatic gesture toward a contacted alien power
+   * (🎁 Gabe senden 12 ⚡, 🎭 Kultur-Austausch 14 ⚡, 🕊️ Friedenspakt 18 ⚡).
+   */
+  public performXenoDiplomacy(civId: number, alienId: number, action: XenoDiplomacyAction): { ok: boolean; message: string } {
+    const s = this.state;
+    const civ = s.civilizations.find((c) => c.id === civId);
+    const alien = s.alienPowers.find((a) => a.id === alienId);
+    if (!civ || !alien) return { ok: false, message: 'Unbekannte Zivilisation oder Alien-Macht.' };
+    const cost = XENO_ACTION_META[action].cost;
+    if (s.worldPoints < cost) return { ok: false, message: `Nicht genug Weltpunkte (${cost} ⚡ benötigt).` };
+    const result = applyXenoDiplomacy(s, civ, alien, action, this.createSpaceHooks());
+    if (result.ok) {
+      this.spend(cost);
+      this.onSoundCue?.('gift');
+    }
+    return result;
   }
 
   /** True if this unique artifact is already in the vault, deployed on the world, or permanently sold. */
@@ -2408,6 +2443,10 @@ export class WorldEngine {
     }
     const hooks = this.createSpaceHooks();
 
+    if (action === 'drive_breakthrough' || action === 'first_contact_signal') {
+      return this.performInterstellarCard(action, cost);
+    }
+
     if (action === 'observatory_lens') {
       const observatories = s.colonies.filter((c) => c.buildings.includes('lunar_observatory'));
       if (observatories.length === 0) {
@@ -2445,9 +2484,23 @@ export class WorldEngine {
       return { ok: true, message: msg };
     }
 
-    // Deposit cards: spawn_helium3 / spawn_lunar_titanium
+    // Deposit cards: spawn_helium3 / spawn_lunar_titanium / spawn_water_ice
     if (s.colonies.some((c) => c.bodyId === body.id && c.tileId === tile.id)) {
       return { ok: false, message: 'Auf dieser Kachel steht bereits eine Kolonie — wähle eine Nachbarkachel.' };
+    }
+    if (action === 'spawn_water_ice') {
+      if (tile.resource !== 'none' && tile.resource !== 'water_ice') {
+        return { ok: false, message: 'Der Eis-Komet braucht eine freie Kachel ohne Vorkommen.' };
+      }
+      tile.resource = 'water_ice';
+      tile.resourceAmount = Math.min(getDepositMaxCapacity('water_ice'), this.rng.int(450, 600));
+      this.spend(cost);
+      this.markDirtyWithNeighbors(tile);
+      const msg = `☄️ Ein Eis-Komet schlägt auf ${body.name} ein und hinterlässt ein Wassereis-Feld!`;
+      pushMemory(s.chronicle, { year: s.year, icon: '☄️', text: msg }, 50);
+      this.pushTicker('☄️', msg, null, { tileId: tile.id });
+      this.onSoundCue?.('resource');
+      return { ok: true, message: msg };
     }
     const isHe3 = action === 'spawn_helium3';
     tile.resource = isHe3 ? 'helium3' : 'lunar_titanium';
@@ -2463,6 +2516,52 @@ export class WorldEngine {
     return { ok: true, message: msg };
   }
 
+  /** Phase 6C instant cards: 🧪 Antriebs-Durchbruch & 📡 Erstkontakt-Signal. */
+  private performInterstellarCard(
+    action: 'drive_breakthrough' | 'first_contact_signal',
+    cost: number,
+  ): { ok: boolean; message: string } {
+    const s = this.state;
+    const leader = [...s.civilizations].sort(
+      (a, b) => b.epoch - a.epoch || (b.mastery.astro_craft ?? 0) - (a.mastery.astro_craft ?? 0),
+    )[0];
+    if (!leader) return { ok: false, message: 'Platziere zuerst dein erstes Volk.' };
+    const hooks = this.createSpaceHooks();
+
+    if (action === 'drive_breakthrough') {
+      const domain: MasteryDomainId = (leader.mastery.astro_craft ?? 0) >= 85 ? 'xeno_craft' : 'astro_craft';
+      const cap = getMasteryCapForEpoch(leader.epoch);
+      const before = leader.mastery[domain] ?? 0;
+      if (before >= cap) return { ok: false, message: `${leader.name} hat das Maximum dieser Epoche bereits erreicht.` };
+      leader.mastery[domain] = Number(Math.min(cap, before + 8).toFixed(1));
+      this.spend(cost);
+      const label = domain === 'xeno_craft' ? 'Xeno-Technologie' : 'Raumfahrt & Antrieb';
+      const msg = `🧪 Antriebs-Durchbruch! ${leader.name} gewinnt +${(leader.mastery[domain] - before).toFixed(0)} % ${label}.`;
+      pushMemory(s.chronicle, { year: s.year, icon: '🧪', text: msg }, 50);
+      this.pushTicker('🧪', msg, null, { civId: leader.id });
+      this.onSoundCue?.('gift');
+      return { ok: true, message: msg };
+    }
+
+    // Erstkontakt-Signal: reveal the next star system with an uncontacted alien power and greet it peacefully
+    const target = s.starSystems
+      .filter((sys) => sys.ownerAlienId !== null)
+      .sort((a, b) => a.distanceLy - b.distanceLy)
+      .flatMap((sys) => s.alienPowers.filter((a) => a.homeSystemId === sys.id))
+      .find((a) => !a.contactedByCivIds.includes(leader.id));
+    if (!target) return { ok: false, message: `${leader.name} kennt bereits alle Alien-Mächte der Nachbarschaft.` };
+    const sys = s.starSystems.find((x) => x.id === target.homeSystemId);
+    if (sys && !sys.discovered) discoverStarSystem(s, sys, hooks, 'Ein Erstkontakt-Signal');
+    establishFirstContact(s, leader, target, hooks, 'Erstkontakt-Signal');
+    const rel = findXenoRelation(s, leader.id, target.id);
+    if (rel && rel.score < 15) {
+      rel.score = 15;
+      rel.status = xenoStatusFromScore(rel.score);
+    }
+    this.spend(cost);
+    return { ok: true, message: `📡 Erstkontakt-Signal: ${leader.name} grüßt die ${target.name} in Frieden!` };
+  }
+
   /** Restores a full saved WorldState (from LocalStorage or JSON import). */
   public loadState(savedWorld: WorldState): void {
     this.state = {
@@ -2474,6 +2573,10 @@ export class WorldEngine {
       colonies: savedWorld.colonies ?? [],
       missions: savedWorld.missions ?? [],
       xenoSites: savedWorld.xenoSites ?? [],
+      starSystems: savedWorld.starSystems ?? generateGalaxy(savedWorld.seed).starSystems,
+      alienPowers: savedWorld.alienPowers ?? generateGalaxy(savedWorld.seed).alienPowers,
+      xenoRelations: savedWorld.xenoRelations ?? [],
+      peacefulGalaxy: savedWorld.peacefulGalaxy ?? false,
       dirtyTiles: new Set<number>(),
       allTilesDirty: true,
     };

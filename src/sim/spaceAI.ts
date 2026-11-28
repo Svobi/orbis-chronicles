@@ -8,9 +8,18 @@ import {
   getGood,
   getMasteryEfficiency,
   getTotalFood,
+  meetsRecipeRequirements,
 } from './data/economyCatalog';
 import { getDecreeModifiersForCiv } from './decrees';
-import { canAffordLaunch, canUseFusionDrive, getYearFraction, launchColonySupplyFreighter, launchMission } from './missions';
+import { hasTradeGoodsFor } from './alienPowers';
+import {
+  canAffordLaunch,
+  canUseFusionDrive,
+  canUseWarpDrive,
+  getYearFraction,
+  launchColonySupplyFreighter,
+  launchMission,
+} from './missions';
 import { advanceMastery, syncLegacyStockpile } from './production';
 import { SeededRng } from './rng';
 import { Civilization, GoodId, OffworldColony, Settlement, WorldState } from './types';
@@ -22,7 +31,43 @@ const LAUNCH_PREP: { recipeId: string; good: GoodId; target: number }[] = [
   { recipeId: 'forge_hull_plating', good: 'hull_plating', target: 2 },
   // Phase 6B: keep a reserve of Fusionszellen for the fusion drive (Epoch 7)
   { recipeId: 'fuse_helium3', good: 'fusion_cell', target: 4 },
+  // Phase 6C: one Sprung-Kern powers the warp drive (Epoch 8)
+  { recipeId: 'forge_warp_core', good: 'warp_core', target: 1 },
 ];
+
+/**
+ * Picks one interstellar launch: an envoy to a discovered but uncontacted alien power, a trade freighter to a
+ * contacted, non-hostile power with goods it desires, or a colony ship to a discovered Xeno-Vael.
+ */
+function planInterstellarLaunch(
+  state: WorldState,
+  civ: Civilization,
+  site: Settlement,
+  colonies: OffworldColony[],
+  rng: SeededRng,
+  hooks: SpaceHooks,
+): boolean {
+  const discovered = state.starSystems.filter((s) => s.discovered && s.distanceLy > 0);
+  for (const sys of discovered) {
+    const alien = state.alienPowers.find((a) => a.homeSystemId === sys.id && !a.contactedByCivIds.includes(civ.id));
+    if (alien && canAffordLaunch(site, 'envoy')) {
+      return launchMission(state, civ, site, 'envoy', rng, hooks, null, sys.bodyIds[0], alien.id) !== null;
+    }
+  }
+  const partners = state.alienPowers.filter((a) => {
+    const rel = state.xenoRelations.find((r) => r.civAId === civ.id && r.civBId === -a.id);
+    return rel !== undefined && (rel.status !== 'conflict' || state.peacefulGalaxy) && hasTradeGoodsFor(site, a);
+  });
+  if (partners.length > 0 && canAffordLaunch(site, 'freighter')) {
+    const alien = partners[rng.int(0, partners.length - 1)];
+    return launchMission(state, civ, site, 'freighter', rng, hooks, null, alien.controlledBodyIds[0], alien.id) !== null;
+  }
+  const vael = state.celestialBodies.find((b) => b.id === 'xeno_vael');
+  if (vael?.discovered && vael.tiles.length > 0 && !colonies.some((c) => c.bodyId === 'xeno_vael') && canAffordLaunch(site, 'colony_ship')) {
+    return launchMission(state, civ, site, 'colony_ship', rng, hooks, null, 'xeno_vael') !== null;
+  }
+  return false;
+}
 
 /** Dry or needy colonies: water < 8, life-support kits < 4 or food < 6. */
 export function isColonyNeedy(colony: OffworldColony): boolean {
@@ -41,7 +86,7 @@ function runSpaceRecipe(
   hooks: SpaceHooks,
 ): boolean {
   const recipe = PRODUCTION_RECIPES.find((r) => r.id === recipeId);
-  if (!recipe || civ.epoch < recipe.minEpoch || civ.mastery[recipe.domain] < recipe.minSkill) return false;
+  if (!recipe || !meetsRecipeRequirements(civ, recipe)) return false;
   for (const [k, v] of Object.entries(recipe.inputs)) {
     if (getGood(st.goods, k as GoodId) < (v ?? 0)) return false;
   }
@@ -124,6 +169,11 @@ export function stepSpaceAIYearly(state: WorldState, rng: SeededRng, hooks: Spac
     if (!colony) {
       if (sinceLast >= 1.5 / pace) launchMission(state, civ, site, 'expedition', rng, hooks);
       continue;
+    }
+
+    // 2a. Phase 6C warp drive: envoys to uncontacted aliens, trade freighters to friendly ones, a colony on Xeno-Vael
+    if (civ.epoch >= 8 && canUseWarpDrive(civ, site) && sinceLast >= 2 / pace) {
+      if (planInterstellarLaunch(state, civ, site, colonies, rng, hooks)) continue;
     }
 
     // 2. Fusion drive: autonomous exoplanet colony ships to discovered worlds without an own colony
