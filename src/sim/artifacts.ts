@@ -1005,29 +1005,75 @@ function mergeBonus(target: ArtifactEffectBonus, add: Partial<ArtifactEffectBonu
 }
 
 /**
- * Computes total artifact + derived tech bonuses for a civilization.
- * If a civ holds the ORIGINAL OP artifact, it gets the original bonus (not stacked with its own weaker derived copy);
- * if it lost/traded the original after researching it, it permanently retains the weaker derived tech!
+ * Civ-wide artifact bonuses: only researched derived techs ("Nachbau"). An original never empowers the whole civ —
+ * its personal powers belong to the citizen who carries it (see getCarrierArtifactBonuses).
  */
-export function getArtifactBonusesForCiv(state: WorldState, civ: Civilization): ArtifactEffectBonus {
+export function getArtifactBonusesForCiv(_state: WorldState, civ: Civilization): ArtifactEffectBonus {
   const result: ArtifactEffectBonus = { ...BASE_ARTIFACT_BONUS };
-  const ownedOriginals = new Set<ArtifactId>();
-
-  for (const art of state.artifacts) {
-    if (art.ownerCivId === civ.id && art.holderKind !== 'dropped') {
-      ownedOriginals.add(art.id);
-      const meta = ARTIFACT_BY_ID.get(art.id);
-      if (meta) mergeBonus(result, meta.originalBonus);
-    }
-  }
-
   for (const techId of civ.derivedTechs) {
-    if (ownedOriginals.has(techId)) continue; // Original already surpasses its derived partial copy
     const meta = ARTIFACT_BY_ID.get(techId);
     if (meta) mergeBonus(result, meta.derivedBonus);
   }
-
   return result;
+}
+
+/** Original powers a single person can wield; everything else (research, world points, CO₂, …) needs the Nachbau. */
+const PERSONAL_BONUS_KEYS = [
+  'moveSpeedMult',
+  'workSpeedMult',
+  'foodYieldMult',
+  'combatBonus',
+  'maxAgeBonus',
+  'happinessBonus',
+] as const;
+
+function getPersonalBonus(meta: ArtifactMeta): Partial<ArtifactEffectBonus> {
+  const personal: Partial<ArtifactEffectBonus> = {};
+  for (const key of PERSONAL_BONUS_KEYS) {
+    if (meta.originalBonus[key] !== undefined) personal[key] = meta.originalBonus[key];
+  }
+  return personal;
+}
+
+/** Personal bonuses of every citizen currently carrying an original artifact (citizen id → bonus). */
+export function getCarrierArtifactBonuses(state: WorldState): Map<number, ArtifactEffectBonus> {
+  const result = new Map<number, ArtifactEffectBonus>();
+  for (const art of state.artifacts) {
+    if (art.holderKind !== 'citizen' || art.holderCitizenId === null) continue;
+    const meta = ARTIFACT_BY_ID.get(art.id);
+    if (!meta) continue;
+    const bonus = result.get(art.holderCitizenId) ?? { ...BASE_ARTIFACT_BONUS };
+    mergeBonus(bonus, getPersonalBonus(meta));
+    result.set(art.holderCitizenId, bonus);
+  }
+  return result;
+}
+
+/** Champions in battle: combat bonus of all originals carried by this civ's citizens. */
+export function getCarrierCombatBonusForCiv(state: WorldState, civ: Civilization): number {
+  return state.artifacts
+    .filter((a) => a.holderKind === 'citizen' && a.ownerCivId === civ.id)
+    .reduce((sum, a) => sum + (ARTIFACT_BY_ID.get(a.id)?.originalBonus.combatBonus ?? 0), 0);
+}
+
+const pct = (mult: number) => `+${Math.round((mult - 1) * 100)} %`;
+const PERSONAL_BONUS_LABELS: Record<(typeof PERSONAL_BONUS_KEYS)[number], (v: number) => string> = {
+  moveSpeedMult: (v) => `${pct(v)} Lauftempo`,
+  workSpeedMult: (v) => `${pct(v)} Arbeitstempo`,
+  foodYieldMult: (v) => `${pct(v)} Ernte`,
+  combatBonus: (v) => `+${v} Kampfkraft`,
+  maxAgeBonus: (v) => `+${v} Lebensjahre`,
+  happinessBonus: (v) => `+${v} Moral`,
+};
+
+/** Display text of an original's power, generated from its real values: "<Flair> — Träger: +85 % Lauftempo". */
+export function getOriginalPowerText(meta: ArtifactMeta): string {
+  const flavor = meta.originalSummary.split(':')[0].trim();
+  const personal = getPersonalBonus(meta);
+  const parts = PERSONAL_BONUS_KEYS.filter((k) => personal[k] !== undefined).map((k) => PERSONAL_BONUS_LABELS[k](personal[k]!));
+  return parts.length > 0
+    ? `${flavor} — Träger: ${parts.join(', ')}`
+    : `${flavor} — kein persönlicher Effekt; wirkt erst als Nachbau fürs ganze Volk`;
 }
 
 /** Keeps carried artifact positions synchronized with their live citizen keeper. */

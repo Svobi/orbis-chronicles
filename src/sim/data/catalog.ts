@@ -1,4 +1,4 @@
-import { ARTIFACT_CATALOG } from '../artifacts';
+import { ARTIFACT_CATALOG, getOriginalPowerText } from '../artifacts';
 import {
   Biome,
   BuildingType,
@@ -352,7 +352,7 @@ export const WORLD_ACTIONS: WorldActionMeta[] = [
     id: art.actionId!,
     category: 'artifact',
     label: art.label,
-    shortDesc: `Legendäres Unikat: ${art.originalSummary}`,
+    shortDesc: `Legendäres Unikat: ${getOriginalPowerText(art)}`,
     cost: art.cost,
     icon: art.icon,
   })),

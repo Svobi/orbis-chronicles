@@ -1,4 +1,4 @@
-import { getArtifactBonusesForCiv, handleArtifactPeacefulInheritance } from './artifacts';
+import { getArtifactBonusesForCiv, getCarrierArtifactBonuses, handleArtifactPeacefulInheritance } from './artifacts';
 import { gainCardDiscovery } from './cards';
 import { getSettlementSpaceUsage } from './citySpace';
 import { createAncientRuin } from './cosmicEvents';
@@ -204,6 +204,8 @@ export function stepCitizensAndSettlements(
   const artBonusByCiv = new Map(
     state.civilizations.map((c) => [c.id, getArtifactBonusesForCiv(state, c)]),
   );
+  // Originals empower only the citizen who carries them
+  const carrierBonusById = getCarrierArtifactBonuses(state);
 
   const citizensBySettlement = new Map<number, Citizen[]>();
   for (const s of state.settlements) citizensBySettlement.set(s.id, []);
@@ -222,6 +224,7 @@ export function stepCitizensAndSettlements(
 
     const dMod = decreeModsByCiv.get(civ.id)!;
     const aBonus = artBonusByCiv.get(civ.id)!;
+    const carrier = carrierBonusById.get(citizen.id);
     const mythBonus = getMythBonusesForCiv(state, civ);
     const wonderBonus = getCompletedWonderBonusesForCiv(state, civ.id);
     const monumentHappy = Math.min(12, state.monuments.filter((m) => m.settlementId === settlement.id).length * 3);
@@ -265,7 +268,7 @@ export function stepCitizensAndSettlements(
     // Update all 12 tiered citizen needs & weighted happiness!
     updateCitizenNeeds12(state, citizen, settlement, civ, popInSettlement, currentTile, dtSim, {
       decreeHappy: dMod.happinessBonus,
-      artifactHappy: aBonus.happinessBonus,
+      artifactHappy: aBonus.happinessBonus + (carrier?.happinessBonus ?? 0),
       mythHappy: mythBonus.happinessBonus,
       wonderHappy: wonderBonus.happinessBonus,
       monumentHappy,
@@ -280,7 +283,13 @@ export function stepCitizensAndSettlements(
     const medicineAgeBonus = civ.mastery.medicine_craft >= 85 ? 6 : civ.mastery.medicine_craft >= 55 ? 3 : 0;
     const foodAgeBonus = civ.mastery.food_craft >= 85 ? 4 : 0;
     const effectiveMaxAge =
-      citizen.maxAge + (hasHerbBook ? 5 : 0) + aBonus.maxAgeBonus + medicineAgeBonus + foodAgeBonus + dMod.maxAgeBonus;
+      citizen.maxAge +
+      (hasHerbBook ? 5 : 0) +
+      aBonus.maxAgeBonus +
+      (carrier?.maxAgeBonus ?? 0) +
+      medicineAgeBonus +
+      foodAgeBonus +
+      dMod.maxAgeBonus;
     if (citizen.age >= effectiveMaxAge) {
       deadIds.add(citizen.id);
       handleArtifactPeacefulInheritance(state, citizen, civ, deadIds);
@@ -338,6 +347,7 @@ export function stepCitizensAndSettlements(
         (citizen.traits.includes('industrious') ? 1.12 : 1) *
         (1 + currentTile.roadWear * 0.28) *
         aBonus.moveSpeedMult *
+        (carrier?.moveSpeedMult ?? 1) *
         (state.activeStormYears > 0 ? 0.72 : 1);
       const { pos, arrived } = stepOnSphere(citizen.pos, targetTile.center, baseSpeed * speedMult * dtSim);
       citizen.pos = pos;
@@ -374,7 +384,8 @@ export function stepCitizensAndSettlements(
         (hasSteam ? 1.2 : 1) *
         (hasTools ? 1.15 : 1) *
         dMod.workSpeedMult *
-        aBonus.workSpeedMult;
+        aBonus.workSpeedMult *
+        (carrier?.workSpeedMult ?? 1);
       citizen.workTimer -= dtSim * workRate;
       if (citizen.workTimer <= 0) {
         completeCitizenAction(
@@ -384,14 +395,14 @@ export function stepCitizensAndSettlements(
           civ,
           rng,
           hooks,
-          dMod.foodYieldMult * aBonus.foodYieldMult,
+          dMod.foodYieldMult * aBonus.foodYieldMult * (carrier?.foodYieldMult ?? 1),
           dMod.researchMult * aBonus.researchMult,
         );
       }
       continue;
     }
 
-    chooseNextAction(state, citizen, settlement, civ, rng, dMod.tradeChanceBonus);
+    chooseNextAction(state, citizen, settlement, civ, rng, dMod.tradeChanceBonus, popInSettlement);
   }
 
   if (deadIds.size > 0) {
@@ -567,6 +578,12 @@ function checkTileDiscoveries(
   }
 }
 
+/** Deposits whose harvest is edible (berries, fish, game, cattle, bees) — sought first during a famine. */
+const FOOD_DEPOSITS = (Object.keys(DEPOSIT_HARVEST_TABLE) as ResourceType[]).filter((r) => {
+  const good = DEPOSIT_HARVEST_TABLE[r]?.primaryGood;
+  return good !== undefined && GOOD_BY_ID.get(good)?.isFood === true;
+});
+
 function chooseNextAction(
   state: WorldState,
   citizen: Citizen,
@@ -574,6 +591,7 @@ function chooseNextAction(
   civ: Civilization,
   rng: SeededRng,
   tradeChanceBonus: number,
+  popInSettlement: number,
 ): void {
   const sTile = state.tiles[settlement.tileId];
   const hasDonkey = citizen.equipment.includes('donkey');
@@ -594,6 +612,58 @@ function chooseNextAction(
     citizen.targetTileId = settlement.tileId;
     citizen.thought = `Ruht sich am Feuer in ${settlement.name} aus.`;
     return;
+  }
+
+  // Role-specific seeking across all 21 deposits & living animal herds!
+  const seekDeposits = (allowed: ResourceType[], radius: number, thoughtText: string, allowWater = false): boolean => {
+    const tile = findTileAround(
+      state.tiles,
+      settlement.tileId,
+      radius,
+      (t) =>
+        allowed.includes(t.resource) &&
+        canHarvestTile(t, civ.id) &&
+        (getDepositCategory(t.resource) === 'animal' && civ.mastery.husbandry_craft >= 55
+          ? t.resourceAmount > 2
+          : t.resourceAmount > 0),
+      rng,
+      allowWater,
+    );
+    if (tile) {
+      citizen.state = 'gather';
+      citizen.targetTileId = tile.id;
+      citizen.thought = thoughtText;
+      return true;
+    }
+    return false;
+  };
+
+  // Survival emergency (same thresholds as the "knapp" shortages, but checked live): before exploring,
+  // trading, patrolling or pilgrimages, citizens of every role fetch water — thirst kills fastest — then food.
+  const waterShort = getGood(settlement.goods, 'water') < Math.max(10, popInSettlement * 0.6);
+  const foodShort = getTotalFood(settlement.goods) < popInSettlement * 0.9;
+  if ((waterShort || foodShort) && rng.chance(0.8)) {
+    if (waterShort) {
+      const waterTile = findTileAround(
+        state.tiles,
+        settlement.tileId,
+        6,
+        (t) =>
+          ((t.resource === 'freshwater' && t.resourceAmount > 0) || t.landmark === 'freshwater_lake') &&
+          canHarvestTile(t, civ.id),
+        rng,
+        true,
+      );
+      if (waterTile) {
+        citizen.state = 'gather';
+        citizen.targetTileId = waterTile.id;
+        citizen.thought = `Holt dringend benötigtes Trinkwasser für ${settlement.name}!`;
+        return;
+      }
+    }
+    if (foodShort && seekDeposits(FOOD_DEPOSITS, 6, `Hunger in ${settlement.name}! Sammelt dringend Nahrung.`, true)) {
+      return;
+    }
   }
 
   // Spot nearby undiscovered pickups OR dropped Unique Artifacts!
@@ -681,50 +751,6 @@ function chooseNextAction(
       return;
     }
   }
-
-  // Emergency priority: if Trinkwasser is critically low, send gatherers/farmers to nearest freshwater!
-  if (getGood(settlement.goods, 'water') < 10 && rng.chance(0.65)) {
-    const waterTile = findTileAround(
-      state.tiles,
-      settlement.tileId,
-      6,
-      (t) =>
-        ((t.resource === 'freshwater' && t.resourceAmount > 0) || t.landmark === 'freshwater_lake') &&
-        canHarvestTile(t, civ.id),
-      rng,
-      true,
-    );
-    if (waterTile) {
-      citizen.state = 'gather';
-      citizen.targetTileId = waterTile.id;
-      citizen.thought = `Holt dringend benötigtes Trinkwasser für ${settlement.name}!`;
-      return;
-    }
-  }
-
-  // Role-specific seeking across all 21 deposits & living animal herds!
-  const seekDeposits = (allowed: ResourceType[], radius: number, thoughtText: string, allowWater = false): boolean => {
-    const tile = findTileAround(
-      state.tiles,
-      settlement.tileId,
-      radius,
-      (t) =>
-        allowed.includes(t.resource) &&
-        canHarvestTile(t, civ.id) &&
-        (getDepositCategory(t.resource) === 'animal' && civ.mastery.husbandry_craft >= 55
-          ? t.resourceAmount > 2
-          : t.resourceAmount > 0),
-      rng,
-      allowWater,
-    );
-    if (tile) {
-      citizen.state = 'gather';
-      citizen.targetTileId = tile.id;
-      citizen.thought = thoughtText;
-      return true;
-    }
-    return false;
-  };
 
   if (citizen.role === 'herder') {
     if (

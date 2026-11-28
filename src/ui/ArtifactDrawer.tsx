@@ -20,6 +20,7 @@ import {
   getArtifactBonusesForCiv,
   getArtifactSellValue,
   getArtifactsByEpoch,
+  getOriginalPowerText,
 } from '../sim/artifacts';
 import { WorldEngine } from '../sim/engine';
 import { ArtifactId, WorldArtifact } from '../sim/types';
@@ -185,7 +186,7 @@ export function ArtifactDrawer({
                   Original-Kraft (Unikat)
                 </div>
                 <p className="mt-1 text-xs leading-relaxed text-[#eef4fa]">
-                  {meta.originalSummary}
+                  {getOriginalPowerText(meta)}
                 </p>
               </div>
               <div className="rounded-lg border border-[#67d4f1]/30 bg-[#67d4f1]/8 p-3">
@@ -359,7 +360,7 @@ export function ArtifactDrawer({
               <div className="font-display text-xs font-semibold text-[#f5b942]">
                 Original-Kraft (Unikat)
               </div>
-              <p className="mt-1 text-xs leading-relaxed text-[#eef4fa]">{meta.originalSummary}</p>
+              <p className="mt-1 text-xs leading-relaxed text-[#eef4fa]">{getOriginalPowerText(meta)}</p>
             </div>
 
             <div className="rounded-lg border border-[#67d4f1]/30 bg-[#67d4f1]/8 p-3">

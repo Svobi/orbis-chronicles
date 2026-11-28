@@ -22,7 +22,7 @@ import {
   Video,
   X,
 } from 'lucide-react';
-import { ARTIFACT_BY_ID, getArtifactBonusesForCiv } from '../sim/artifacts';
+import { ARTIFACT_BY_ID, getArtifactBonusesForCiv, getOriginalPowerText } from '../sim/artifacts';
 import { FATE_CARD_BY_ID, getCardStyle } from '../sim/cards';
 import { getSettlementSpaceUsage } from '../sim/citySpace';
 import { COLONY_BUILDING_META, COLONY_TIER_META } from '../sim/colonies';
@@ -811,7 +811,7 @@ export function InspectorPanel({
                               {meta.label}
                             </div>
                             <p className="text-xs leading-snug text-[#93a4b8]">
-                              {meta.originalSummary}
+                              {getOriginalPowerText(meta)}
                             </p>
                           </div>
                         </div>
@@ -2156,7 +2156,7 @@ export function InspectorPanel({
                                   {meta.label}
                                 </div>
                                 <div className="text-xs leading-snug text-[#93a4b8]">
-                                  {meta.originalSummary}
+                                  {getOriginalPowerText(meta)}
                                 </div>
                               </div>
                             </div>
@@ -3111,7 +3111,7 @@ export function InspectorPanel({
                     {droppedArtifactMeta.label}
                   </div>
                   <p className="text-xs leading-snug text-[#93a4b8]">
-                    {droppedArtifactMeta.originalSummary}
+                    {getOriginalPowerText(droppedArtifactMeta)}
                   </p>
                 </div>
               </div>

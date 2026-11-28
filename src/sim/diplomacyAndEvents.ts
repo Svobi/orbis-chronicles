@@ -1,4 +1,4 @@
-import { dropArtifactOnCombatDeath, getArtifactBonusesForCiv } from './artifacts';
+import { dropArtifactOnCombatDeath, getArtifactBonusesForCiv, getCarrierCombatBonusForCiv } from './artifacts';
 import { ITEM_META, RESOURCE_LABELS } from './data/catalog';
 import { addGood, getGood } from './data/economyCatalog';
 import { getDecreeModifiersForCiv } from './decrees';
@@ -105,7 +105,7 @@ function covetsDeposit(state: WorldState, owner: Civilization, rival: Civilizati
   );
 }
 
-/** Skirmish strength: base + guards + metalworking (tools/steel) + artifact combat bonus + battle luck. */
+/** Skirmish strength: base + guards + metalworking (tools/steel) + derived-tech & carrying champions' combat bonus + battle luck. */
 export function computeCombatStrength(state: WorldState, civ: Civilization, cap: Settlement, rng: SeededRng): number {
   const guards = state.citizens.filter((c) => c.civId === civ.id && c.role === 'guard').length;
   const decreeMult = getDecreeModifiersForCiv(state.activeDecrees, civ.id).combatStrengthMult;
@@ -116,6 +116,7 @@ export function computeCombatStrength(state: WorldState, civ: Civilization, cap:
       (getGood(cap.goods, 'tools') > 0 ? 5 : 0) +
       (getGood(cap.goods, 'steel') > 0 ? 9 : 0) +
       artBonus.combatBonus +
+      getCarrierCombatBonusForCiv(state, civ) +
       rng.range(0, 12)) *
     decreeMult
   );

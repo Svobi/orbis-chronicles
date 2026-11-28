@@ -7,6 +7,9 @@ import {
   getArtifactBonusesForCiv,
   getArtifactSellValue,
   getArtifactsByEpoch,
+  getCarrierArtifactBonuses,
+  getCarrierCombatBonusForCiv,
+  getOriginalPowerText,
 } from './artifacts';
 import { createInitialDeck } from './cards';
 import { WorldEngine } from './engine';
@@ -216,12 +219,33 @@ describe('Epoch Artifacts Overhaul (60 Unique Artifacts, Vault, Max 3/Epoch & 1/
       },
     );
 
+    // Originals help only their carrier, and only with personal powers (combat here)
+    const civOnly = getArtifactBonusesForCiv(engine.state, civ);
+    expect(civOnly.combatBonus).toBe(0);
+    expect(civOnly.spaceProgressMult).toBe(1);
+    expect(civOnly.worldPointsPerYear).toBe(0);
+    const carrier = getCarrierArtifactBonuses(engine.state).get(keeper.id)!;
+    expect(carrier.combatBonus).toBe(26);
+    expect(carrier.spaceProgressMult).toBe(1);
+    expect(carrier.worldPointsPerYear).toBe(0);
+    expect(getCarrierArtifactBonuses(engine.state).has(engine.state.citizens[1].id)).toBe(false);
+    expect(getCarrierCombatBonusForCiv(engine.state, civ)).toBe(26);
+
+    // Civ-wide bonuses come from the researched derived techs
+    civ.derivedTechs.push('hammer_of_brutality', 'starship_aurora', 'atmo_scrubber');
     const b = getArtifactBonusesForCiv(engine.state, civ);
-    expect(b.combatBonus).toBeGreaterThanOrEqual(20);
-    expect(b.diplomacyBonus).toBeLessThan(0);
-    expect(b.spaceProgressMult).toBeGreaterThan(2);
-    expect(b.worldPointsPerYear).toBeGreaterThanOrEqual(20);
-    expect(b.co2Reduction).toBeGreaterThanOrEqual(30);
+    expect(b.combatBonus).toBe(8);
+    expect(b.diplomacyBonus).toBe(-2);
+    expect(b.spaceProgressMult).toBeCloseTo(1.4, 5);
+    expect(b.worldPointsPerYear).toBe(6);
+    expect(b.co2Reduction).toBe(10);
+  });
+
+  it('describes an original by what it gives its carrier', () => {
+    const boots = ARTIFACT_BY_ID.get('boots_of_swiftness')!;
+    expect(getOriginalPowerText(boots)).toBe('Legendäre Lederschuhe — Träger: +85 % Lauftempo');
+    const archive = ARTIFACT_BY_ID.get('eternal_archive')!;
+    expect(getOriginalPowerText(archive)).toMatch(/kein persönlicher Effekt/);
   });
 
   it('preserves discoveredArtifactIds, soldArtifactIds, and artifactsPlayedByEpoch across Save/Load round-trip', () => {

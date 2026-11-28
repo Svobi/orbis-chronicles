@@ -142,6 +142,40 @@ describe('Survival mortality', () => {
   });
 });
 
+describe('Survival priority: a hungry civ fetches food itself', () => {
+  it('sends citizens of every role to the nearby food field when food runs short', () => {
+    const { engine, cap } = spawnCiv(5301);
+    const s = engine.state;
+    const berryTile = s.tiles[s.tiles[cap.tileId].neighbors.find((id) => !s.tiles[id].isWater)!];
+    berryTile.resource = 'berries';
+    berryTile.resourceAmount = 55;
+    // Distractions nearby: non-food deposits the old generic search also chased
+    for (const id of s.tiles[cap.tileId].neighbors) {
+      if (id !== berryTile.id && !s.tiles[id].isWater) {
+        s.tiles[id].resource = 'clay';
+        s.tiles[id].resourceAmount = 600;
+      }
+    }
+    for (const c of s.citizens) c.role = 'guard'; // nobody is a gatherer
+    let decisions = 0;
+    let towardsFood = 0;
+    for (let i = 0; i < 30; i++) {
+      cap.goods.water = 200;
+      setFood(cap, 0);
+      const before = new Map(s.citizens.map((c) => [c.id, c.targetTileId]));
+      engine.step(0.5);
+      for (const c of s.citizens) {
+        // Fresh decisions with a target (null = already arrived & harvested within this step)
+        if (before.get(c.id) === c.targetTileId || c.state === 'return_resource' || c.targetTileId === null) continue;
+        decisions++;
+        if (['berries', 'fish', 'wild_game', 'cattle', 'bees'].includes(s.tiles[c.targetTileId].resource)) towardsFood++;
+      }
+    }
+    expect(decisions).toBeGreaterThan(5);
+    expect(towardsFood / decisions).toBeGreaterThan(0.6);
+  });
+});
+
 describe('Need-driven Bittopfer (prayer sacrifices)', () => {
   it('an Epoch-4 civ with a water shortage prays for water cards across epochs, with a German reason', () => {
     let water = 0;

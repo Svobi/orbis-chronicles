@@ -3,6 +3,7 @@ import {
   ARTIFACT_BY_ID,
   dropArtifactOnCombatDeath,
   getArtifactBonusesForCiv,
+  getCarrierArtifactBonuses,
   handleArtifactPeacefulInheritance,
 } from './artifacts';
 import { blessRandomHandCard, createInitialDeck, getEffectiveCardCost } from './cards';
@@ -84,9 +85,9 @@ describe('Phase 2: Unique OP Artifacts, Inheritance, Combat Looting & Partial Re
     const originalKeeper = engine.state.citizens.find((c) => c.id === art.holderCitizenId)!;
     expect(originalKeeper).toBeDefined();
 
-    // Original OP bonus (+120% food yield = 2.2x)
-    const opBonus = getArtifactBonusesForCiv(engine.state, civA);
-    expect(opBonus.foodYieldMult).toBeCloseTo(2.2, 2);
+    // Original OP bonus (+120% food yield = 2.2x) helps only its carrier — the civ gets nothing before research
+    expect(getCarrierArtifactBonuses(engine.state).get(originalKeeper.id)?.foodYieldMult).toBeCloseTo(2.2, 2);
+    expect(getArtifactBonusesForCiv(engine.state, civA).foodYieldMult).toBe(1);
 
     // Peaceful death -> inherited by another citizen of Civ A!
     handleArtifactPeacefulInheritance(engine.state, originalKeeper, civA);
@@ -124,13 +125,11 @@ describe('Phase 2: Unique OP Artifacts, Inheritance, Combat Looting & Partial Re
     expect(art.ownerCivId).toBe(civB.id);
     expect(art.holderCitizenId).toBe(raiderB.id);
 
-    // Civ A no longer holds the OP original, so it drops down to its weaker derived tech (1.3x < 2.2x)!
-    const civADerivedOnly = getArtifactBonusesForCiv(engine.state, civA);
-    const civBOriginal = getArtifactBonusesForCiv(engine.state, civB);
+    // Civ A keeps its researched derived tech for the whole civ; Civ B only empowers the raider who carries it
     const meta = ARTIFACT_BY_ID.get('seed_of_life')!;
-    expect(civADerivedOnly.foodYieldMult).toBeCloseTo(meta.derivedBonus.foodYieldMult!, 2);
-    expect(civBOriginal.foodYieldMult).toBeCloseTo(meta.originalBonus.foodYieldMult!, 2);
-    expect(civADerivedOnly.foodYieldMult).toBeLessThan(civBOriginal.foodYieldMult);
+    expect(getArtifactBonusesForCiv(engine.state, civA).foodYieldMult).toBeCloseTo(meta.derivedBonus.foodYieldMult!, 2);
+    expect(getArtifactBonusesForCiv(engine.state, civB).foodYieldMult).toBe(1);
+    expect(getCarrierArtifactBonuses(engine.state).get(raiderB.id)?.foodYieldMult).toBeCloseTo(meta.originalBonus.foodYieldMult!, 2);
   });
 });
 

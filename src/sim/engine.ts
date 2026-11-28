@@ -577,6 +577,8 @@ export class WorldEngine {
 
     const researchMultByCiv = new Map<number, number>();
 
+    // Candidates for this year's single world-wide artifact luck roll (lucky = has excavated an ancient ruin)
+    const artifactFinders: { civ: Civilization; lucky: boolean }[] = [];
     for (const civ of s.civilizations) {
       const members = s.citizens.filter((c) => c.civId === civ.id);
       if (members.length === 0) continue;
@@ -793,12 +795,17 @@ export class WorldEngine {
         }
       }
 
-      // 4. Pure-luck rare discovery of a unique Epoch Artifact (2.2 %/yr base; 3.8 % with hero or excavated ruin)
+      // 4. Candidate for the rare world-wide artifact find (rolled once below)
       if (cap && capTile) {
-        const hasLuckBoost = hasLivingHero || s.ruins.some((r) => r.excavatedByCivId === civ.id);
-        if (this.rng.chance(hasLuckBoost ? 0.038 : 0.022)) {
-          this.discoverEpochArtifactForCiv(civ);
-        }
+        artifactFinders.push({ civ, lucky: s.ruins.some((r) => r.excavatedByCivId === civ.id) });
+      }
+    }
+
+    // Pure-luck unique Epoch Artifact: ONE roll per year for the whole world (1 %/yr, 1.7 % once a civ excavated a ruin)
+    if (artifactFinders.length > 0) {
+      const lucky = artifactFinders.filter((f) => f.lucky);
+      if (this.rng.chance(lucky.length > 0 ? 0.017 : 0.01)) {
+        this.discoverEpochArtifactForCiv(this.rng.pick(lucky.length > 0 ? lucky : artifactFinders).civ);
       }
     }
 
