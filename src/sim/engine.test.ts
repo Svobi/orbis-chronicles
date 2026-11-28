@@ -75,11 +75,11 @@ describe('WorldEngine Phase 1 Simulation', () => {
     const tileId = spawnFirstCiv(a);
     b.performAction('spawn_civ', tileId);
 
-    // First civilization placement is free and spawns 14 deterministic pioneers
+    // First civilization placement is free and spawns 8 deterministic pioneers
     expect(a.state.worldPoints).toBe(pointsBefore);
     expect(a.state.civilizations.length).toBe(1);
     expect(a.state.settlements.length).toBe(1);
-    expect(a.state.citizens.length).toBe(14);
+    expect(a.state.citizens.length).toBe(8);
     expect(a.state.civilizations[0].name).toBe(b.state.civilizations[0].name);
     expect(a.state.settlements[0].tileId).toBe(b.state.settlements[0].tileId);
 

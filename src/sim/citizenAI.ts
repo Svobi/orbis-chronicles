@@ -258,7 +258,7 @@ export function stepCitizensAndSettlements(
     if (citizen.needs.food < 46 && getTotalFood(settlement.goods) >= 0.8) {
       const eaten = consumeEdibleFood(settlement.goods, 1);
       if (eaten > 0) {
-        citizen.needs.food = Math.min(100, citizen.needs.food + (hasFlint ? 46 : 38));
+        citizen.needs.food = Math.min(100, citizen.needs.food + (hasFlint ? 55 : 46));
       }
     }
 

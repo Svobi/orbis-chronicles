@@ -68,13 +68,17 @@ describe('Phase 3: Emergent Myths, Heroes, Wonders & Satellites', () => {
     cap.stockpile.wood = 240;
     cap.stockpile.stone = 240;
     cap.housingCapacity = 40;
+    // This test is about buildings, not survival: keep the small starter crew fed & watered
+    cap.goods.water = 400;
+    cap.goods.salted_food = 400;
     // Multi-hex city: enough Bauplatz (20 per hex) for the whole epoch skyline
     cap.districtTileIds = engine.state.tiles[cap.tileId].neighbors.slice(0, 3);
     for (let i = 0; i < 100; i++) engine.step(0.5);
     expect(cap.buildings).toContain('factory');
 
     civ.epoch = 5;
-    for (let i = 0; i < 100; i++) engine.step(0.5);
+    // 8 pioneers build slower than the old 14
+    for (let i = 0; i < 160; i++) engine.step(0.5);
     expect(cap.buildings).toContain('solar_park');
 
     civ.epoch = 6;

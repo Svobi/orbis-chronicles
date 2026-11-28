@@ -2259,7 +2259,7 @@ export class WorldEngine {
         }
         const isFirst = this.state.civilizations.length === 0;
         if (!isFirst) this.spend(effectiveCost);
-        const civ = this.spawnCivilizationAt(this.state, tile, isFirst ? 14 : 10, isFirst);
+        const civ = this.spawnCivilizationAt(this.state, tile, isFirst ? 8 : 10, isFirst);
         this.onSoundCue?.('new_civ');
         return {
           ok: true,

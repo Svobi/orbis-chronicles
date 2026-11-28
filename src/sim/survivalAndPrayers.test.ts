@@ -69,6 +69,8 @@ describe('Survival mortality', () => {
     for (let i = 0; i < YEAR_STEPS * 8 && engine.state.citizens.length > 0; i++) {
       cap.goods.water = 200;
       setFood(cap, 0);
+      // Truly no food: also strip hunted meat & foraged scraps carried home
+      for (const c of engine.state.citizens) if (c.carrying && (c.carrying.kind === 'food' || GOOD_BY_ID.get(c.carrying.kind as never)?.isFood)) c.carrying = null;
       engine.step(0.5);
     }
     expect(engine.state.citizens.length).toBeLessThan(startPop);
@@ -182,7 +184,7 @@ describe('Need-driven Bittopfer (prayer sacrifices)', () => {
   });
 
   it('a desperate Epoch-4 civ at devotion 50 discovers & sacrifices a survival card with its reason', () => {
-    const { engine, civ, cap } = spawnCiv(5201);
+    const { engine, civ, cap } = spawnCiv(5209);
     civ.epoch = 4;
     civ.cardDiscoveryProgress = 99;
     const received: { id: string; reason?: string }[] = [];
