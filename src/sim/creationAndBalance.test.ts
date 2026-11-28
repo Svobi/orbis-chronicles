@@ -4,6 +4,7 @@ import {
   CREATION_POWER_BY_ID,
   getCreationPowerCooldownRemaining,
   getCreationPowerCost,
+  needsOverwriteWarning,
 } from './creationPowers';
 import { WorldEngine } from './engine';
 import { SeededRng } from './rng';
@@ -72,6 +73,8 @@ describe('Creation Shop Separation & Tighter World Points Economy', () => {
 
     expect(engine.executeCreationPower('power_spawn_civ', land[1].id).ok).toBe(true);
     expect(engine.state.civilizations.length).toBe(2);
+    expect(engine.state.citizens.filter((c) => c.civId === engine.state.civilizations[0].id).length).toBe(8);
+    expect(engine.state.citizens.filter((c) => c.civId === engine.state.civilizations[1].id).length).toBe(8);
     expect(engine.state.worldPoints).toBe(255);
     expect(getCreationPowerCost(spawnPower, engine.state)).toBe(70);
 
@@ -170,8 +173,8 @@ describe('Creation Shop Separation & Tighter World Points Economy', () => {
   });
 });
 
-describe('Overwrite warning for water & food deposits', () => {
-  it('warns before a resource card replaces freshwater or a food deposit, but not for empty tiles, refills or non-food deposits', () => {
+describe('Overwrite warning for water, food & destructive terrain/landmark/meteor deposits', () => {
+  it('warns before a resource card replaces freshwater or a food deposit, and before terrain/landmark/meteor actions overwrite any active deposit', () => {
     const { engine } = spawnCiv(7031);
     const free = engine.state.tiles.filter((t) => !t.isWater && t.settlementId === null && t.biome !== 'mountain');
     const [a, b, c, d] = free;
@@ -189,11 +192,55 @@ describe('Overwrite warning for water & food deposits', () => {
     expect(engine.getOverwriteWarning('spawn_freshwater', a.id)).toBeNull(); // refill, same deposit
     expect(engine.getOverwriteWarning('spawn_salt', c.id)).toBeNull(); // wool is not food
     expect(engine.getOverwriteWarning('spawn_salt', d.id)).toBeNull(); // empty tile
-    expect(engine.getOverwriteWarning('raise_mountain', a.id)).toBeNull(); // not a resource card
+
+    // Terrain, landmark, and meteor actions warn on ANY active deposit (water, food, or non-food like sheep)
+    for (const actionId of [
+      'raise_mountain',
+      'create_lake',
+      'raise_island',
+      'create_grove',
+      'create_monolith',
+      'call_meteor',
+    ] as const) {
+      expect(engine.getOverwriteWarning(actionId, a.id)).toMatch(/Süßwasser/);
+      expect(engine.getOverwriteWarning(actionId, c.id)).toMatch(/Schaf/);
+      expect(engine.getOverwriteWarning(actionId, d.id)).toBeNull();
+    }
+
+    // Non-destructive actions never trigger overwrite warnings
+    expect(engine.getOverwriteWarning('refresh_deposit', a.id)).toBeNull();
+    expect(engine.getOverwriteWarning('bless_soil', a.id)).toBeNull();
 
     // The warning is advisory only: placing still works when confirmed
     engine.state.worldPoints = 100;
     expect(engine.performAction('spawn_salt', a.id).ok).toBe(true);
     expect(a.resource).toBe('salt');
+  });
+
+  it('needsOverwriteWarning pure helper handles terrain/landmark/meteor powers, resource cards, empty tiles, and safe powers', () => {
+    const activeDeposit = { resource: 'iron' as const, resourceAmount: 120 };
+    const foodDeposit = { resource: 'berries' as const, resourceAmount: 25 };
+    const emptyTile = { resource: 'none' as const, resourceAmount: 0 };
+    const depletedTile = { resource: 'iron' as const, resourceAmount: 0 };
+
+    for (const destructive of [
+      'raise_mountain',
+      'create_lake',
+      'raise_island',
+      'create_grove',
+      'create_monolith',
+      'call_meteor',
+    ] as const) {
+      expect(needsOverwriteWarning(destructive, activeDeposit)).toBe(true);
+      expect(needsOverwriteWarning(destructive, foodDeposit)).toBe(true);
+      expect(needsOverwriteWarning(destructive, emptyTile)).toBe(false);
+      expect(needsOverwriteWarning(destructive, depletedTile)).toBe(false);
+    }
+
+    expect(needsOverwriteWarning('refresh_deposit', activeDeposit)).toBe(false);
+    expect(needsOverwriteWarning('bless_soil', activeDeposit)).toBe(false);
+    expect(needsOverwriteWarning('spawn_salt', foodDeposit)).toBe(true);
+    expect(needsOverwriteWarning('spawn_salt', activeDeposit)).toBe(false);
+    expect(needsOverwriteWarning('spawn_salt', emptyTile)).toBe(false);
   });
 });

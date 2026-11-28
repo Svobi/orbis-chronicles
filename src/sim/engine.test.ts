@@ -139,6 +139,7 @@ describe('WorldEngine Phase 1 Simulation', () => {
     const cRes = engine.performAction('spawn_civ', civTile.id);
     expect(cRes.ok).toBe(true);
     expect(engine.state.civilizations.length).toBe(2);
+    expect(engine.state.citizens.filter((c) => c.civId === engine.state.civilizations[1].id).length).toBe(8);
 
     // Place a donkey pickup near the first civilization -> must wait on tile until discovered!
     const capTileId = engine.state.settlements[0].tileId;

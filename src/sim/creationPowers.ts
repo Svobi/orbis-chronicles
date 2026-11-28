@@ -1,4 +1,5 @@
-import { WorldActionId, WorldState } from './types';
+import { DEPOSIT_HARVEST_TABLE, GOOD_BY_ID } from './data/economyCatalog';
+import { ResourceType, Tile, WorldActionId, WorldState } from './types';
 
 export type CreationPowerCategory = 'world' | 'landmarks' | 'trials';
 
@@ -39,7 +40,7 @@ export const CREATION_POWERS: CreationPowerDef[] = [
     usageMode: 'place_on_globe',
     label: 'Neues Volk gründen',
     icon: '🚩',
-    desc: 'Lässt 10 Pioniere eines neuen Volkes mit eigener Kultur auf einer freien Landkachel landen (Kosten steigen mit jedem Volk).',
+    desc: 'Lässt 8 Pioniere eines neuen Volkes mit eigener Kultur auf einer freien Landkachel landen (Kosten steigen mit jedem Volk).',
     baseCost: 45,
     minEpoch: 1,
     scalesWithCivCount: true,
@@ -194,4 +195,31 @@ export function getCreationPowerCost(power: CreationPowerDef, state: WorldState)
 export function getCreationPowerCooldownRemaining(power: CreationPowerDef, state: WorldState): number {
   const readyYear = state.creationCooldowns?.[power.id] ?? 0;
   return Math.max(0, readyYear - state.year);
+}
+
+/** Terrain, landmark, and meteor actions that destroy or replace any active tile deposit. */
+export const DESTRUCTIVE_OVERWRITE_ACTIONS = new Set<WorldActionId>([
+  'raise_mountain',
+  'create_lake',
+  'raise_island',
+  'create_grove',
+  'create_monolith',
+  'call_meteor',
+]);
+
+/**
+ * Returns true when placing `actionId` onto `tile` should ask for a 2nd confirmation click
+ * because it would overwrite/destroy an existing deposit.
+ */
+export function needsOverwriteWarning(
+  actionId: WorldActionId,
+  tile: Pick<Tile, 'resource' | 'resourceAmount'> | null | undefined,
+): boolean {
+  if (!tile || tile.resource === 'none' || tile.resourceAmount <= 0) return false;
+  if (DESTRUCTIVE_OVERWRITE_ACTIONS.has(actionId)) return true;
+  if (!actionId.startsWith('spawn_')) return false;
+  const newResource = actionId.slice('spawn_'.length) as ResourceType;
+  if (!DEPOSIT_HARVEST_TABLE[newResource] || tile.resource === newResource) return false;
+  const primary = DEPOSIT_HARVEST_TABLE[tile.resource]?.primaryGood;
+  return Boolean(primary && (primary === 'water' || GOOD_BY_ID.get(primary)?.isFood));
 }

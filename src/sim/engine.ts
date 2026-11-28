@@ -33,14 +33,15 @@ import {
 import { generateInitialCelestialBodies, materializeTiles } from './celestial';
 import {
   CREATION_POWER_BY_ID,
+  DESTRUCTIVE_OVERWRITE_ACTIONS,
   getCreationPowerCooldownRemaining,
   getCreationPowerCost,
+  needsOverwriteWarning,
 } from './creationPowers';
 import { annexDistrictTile, findAdjacentSettlement, getSettlementSpaceUsage, getSettlementTileIds, isBuildableDistrictLand } from './citySpace';
 import { SpaceHooks, applyScanProgress, pushSpaceMemory, stepColoniesYearly } from './colonies';
 import { ACTION_BY_ID, EPOCH_NAMES, MAX_EPOCH, PICKUP_META, RESOURCE_LABELS } from './data/catalog';
 import {
-  DEPOSIT_HARVEST_TABLE,
   GOOD_BY_ID,
   addGood,
   createInitialMastery,
@@ -1620,18 +1621,17 @@ export class WorldEngine {
   }
 
   /**
-   * Warning text when a resource/herd card (spawn_<resource>) would replace an existing water or food deposit
-   * on the home planet — e.g. building over the only Süßwasser-Quelle. Same deposit (refill) or empty tile → null.
+   * Warning text when a resource/herd card or terrain/landmark/meteor power would overwrite or destroy
+   * an existing deposit on the home planet.
    */
   public getOverwriteWarning(action: WorldActionId, tileId: number): string | null {
-    if (this.state.activeBodyId !== 'home' || !action.startsWith('spawn_')) return null;
-    const newResource = action.slice('spawn_'.length) as ResourceType;
-    if (!DEPOSIT_HARVEST_TABLE[newResource]) return null;
+    if (this.state.activeBodyId !== 'home') return null;
     const tile = this.state.tiles[tileId];
-    if (!tile || tile.resource === 'none' || tile.resource === newResource || tile.resourceAmount <= 0) return null;
-    const primary = DEPOSIT_HARVEST_TABLE[tile.resource]?.primaryGood;
-    if (!primary || (primary !== 'water' && !GOOD_BY_ID.get(primary)?.isFood)) return null;
-    return `⚠️ Hier liegt ${RESOURCE_LABELS[tile.resource]} (${Math.round(tile.resourceAmount)}) — die Karte würde sie ersetzen!`;
+    if (!needsOverwriteWarning(action, tile)) return null;
+    const verb = DESTRUCTIVE_OVERWRITE_ACTIONS.has(action)
+      ? 'diese Aktion würde das Vorkommen ersetzen'
+      : 'die Karte würde sie ersetzen';
+    return `⚠️ Hier liegt ${RESOURCE_LABELS[tile.resource]} (${Math.round(tile.resourceAmount)}) — ${verb}!`;
   }
 
   /**
@@ -2282,7 +2282,7 @@ export class WorldEngine {
         }
         const isFirst = this.state.civilizations.length === 0;
         if (!isFirst) this.spend(effectiveCost);
-        const civ = this.spawnCivilizationAt(this.state, tile, isFirst ? 8 : 10, isFirst);
+        const civ = this.spawnCivilizationAt(this.state, tile, 8, isFirst);
         this.onSoundCue?.('new_civ');
         return {
           ok: true,

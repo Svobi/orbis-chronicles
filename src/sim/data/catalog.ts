@@ -262,7 +262,7 @@ export const WORLD_ACTIONS: WorldActionMeta[] = [
     id: 'spawn_civ',
     category: 'civ',
     label: 'Neues Volk',
-    shortDesc: 'Lässt 10 Pioniere eines neuen Volkes mit eigener Kultur landen',
+    shortDesc: 'Lässt 8 Pioniere eines neuen Volkes mit eigener Kultur landen',
     cost: 48,
     icon: '🚩',
   },

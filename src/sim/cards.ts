@@ -546,7 +546,7 @@ export const FATE_CARD_POOL: FateCardDef[] = [
     usageMode: 'place_on_globe',
     label: 'Neues Volk',
     icon: '🚩',
-    desc: 'Lässt 10 Pioniere eines neuen Volkes landen (Handelspartner!).',
+    desc: 'Lässt 8 Pioniere eines neuen Volkes landen (Handelspartner!).',
     detailDesc:
       'Gründet auf einer freien Landkachel ein eigenständiges neues Volk mit eigener Kultur — ideal als zukünftiger Import-/Export-Handelspartner!',
     cost: 48,

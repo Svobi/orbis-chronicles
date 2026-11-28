@@ -99,8 +99,8 @@ export function App() {
   const [pendingCreationPowerId, setPendingCreationPowerId] = useState<string | null>(null);
   const pendingCreationPowerIdRef = useRef<string | null>(pendingCreationPowerId);
   pendingCreationPowerIdRef.current = pendingCreationPowerId;
-  // Card waiting for a confirming 2nd click because it would replace a water/food deposit
-  const pendingOverwriteRef = useRef<{ handUid: string; tileId: number } | null>(null);
+  // Action waiting for a confirming 2nd click because it would overwrite/destroy an existing deposit
+  const pendingOverwriteRef = useRef<{ sourceKey: string; tileId: number } | null>(null);
 
   const [activeDrawer, setActiveDrawer] = useState<ActiveDrawer>(null);
   const [decreeInitialCivId, setDecreeInitialCivId] = useState<number | null>(null);
@@ -263,9 +263,22 @@ export function App() {
         });
       },
       onTileAction: (tileId: number) => {
+        const checkOverwriteConfirmation = (sourceKey: string, actionId: WorldActionId): boolean => {
+          const overwriteWarning = engine.getOverwriteWarning(actionId, tileId);
+          const pending = pendingOverwriteRef.current;
+          if (overwriteWarning && (pending?.sourceKey !== sourceKey || pending.tileId !== tileId)) {
+            pendingOverwriteRef.current = { sourceKey, tileId };
+            showToast(false, `${overwriteWarning} Zum Ersetzen nochmal auf dieselbe Kachel klicken.`);
+            return true;
+          }
+          pendingOverwriteRef.current = null;
+          return false;
+        };
+
         // Artifact vault placement mode takes precedence over Fate Cards
         const deployArtId = pendingDeployArtifactIdRef.current;
         if (deployArtId !== null) {
+          pendingOverwriteRef.current = null;
           const result = engine.deployArtifact(deployArtId, tileId);
           showToast(result.ok, result.message);
           if (result.ok) {
@@ -278,6 +291,10 @@ export function App() {
         // World-Spirit Creation Power placement mode
         const creationPowerId = pendingCreationPowerIdRef.current;
         if (creationPowerId !== null) {
+          const power = CREATION_POWER_BY_ID.get(creationPowerId);
+          if (power && checkOverwriteConfirmation(`power:${creationPowerId}`, power.actionId)) {
+            return;
+          }
           const result = engine.executeCreationPower(creationPowerId, tileId);
           showToast(result.ok, result.message);
           if (result.ok) {
@@ -294,15 +311,10 @@ export function App() {
         const cardDef = handCard ? FATE_CARD_BY_ID.get(handCard.defId) : undefined;
         if (cardDef?.usageMode === 'instant') return;
 
-        // Replacing Süßwasser or a food deposit needs a 2nd click on the same tile with the same card
-        const overwriteWarning = engine.getOverwriteWarning(currentAction, tileId);
-        const pending = pendingOverwriteRef.current;
-        if (overwriteWarning && (pending?.handUid !== handUid || pending.tileId !== tileId)) {
-          pendingOverwriteRef.current = { handUid, tileId };
-          showToast(false, `${overwriteWarning} Zum Ersetzen nochmal auf dieselbe Kachel klicken.`);
+        // Replacing an active deposit (water/food card or terrain/landmark/meteor) needs a 2nd click on the same tile
+        if (checkOverwriteConfirmation(`card:${handUid}`, currentAction)) {
           return;
         }
-        pendingOverwriteRef.current = null;
 
         const wasFirstCiv = engine.state.civilizations.length === 0 && currentAction === 'spawn_civ';
         const costOverride = handCard ? getEffectiveCardCost(handCard) : undefined;
@@ -430,6 +442,11 @@ export function App() {
     }
   }, [pendingDilemmaId]);
 
+  // Clear any pending 2-click overwrite confirmation when switching/canceling active card, power, or artifact
+  useEffect(() => {
+    pendingOverwriteRef.current = null;
+  }, [selectedHandUid, pendingCreationPowerId, pendingDeployArtifactId]);
+
   // Push reactive state into SceneController
   useEffect(() => {
     if (pendingDeployArtifactId !== null) {
@@ -492,6 +509,7 @@ export function App() {
         e.preventDefault();
         setSpeed((curr) => (curr === 0 ? lastNonZeroSpeedRef.current || 1 : 0));
       } else if (e.key === 'Escape') {
+        pendingOverwriteRef.current = null;
         if (viewMode === 'system') {
           setViewMode('surface');
         } else if (loadOpen) {
@@ -905,6 +923,7 @@ export function App() {
         ensureHomeView();
       }
       setActiveDrawer(null);
+      pendingOverwriteRef.current = null;
       setSelectedHandUid(null);
       setPendingDeployArtifactId(null);
       setPendingCreationPowerId(power.id);
@@ -1337,6 +1356,7 @@ export function App() {
         spaceProgramVisible={spaceProgramVisible}
         activeMissionCount={activeMissionCount}
         onSelectCard={(uid) => {
+          pendingOverwriteRef.current = null;
           setPendingDeployArtifactId(null);
           setPendingCreationPowerId(null);
           setSelectedHandUid(uid);
