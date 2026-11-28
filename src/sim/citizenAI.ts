@@ -32,6 +32,7 @@ import {
   CitizenRole,
   Civilization,
   DomesticatedSpecies,
+  GoodId,
   MemoryEntry,
   ResourceType,
   Settlement,
@@ -294,6 +295,10 @@ export function stepCitizensAndSettlements(
       dMod.maxAgeBonus;
     if (citizen.age >= effectiveMaxAge) {
       deadIds.add(citizen.id);
+      if (citizen.logisticsOrder) {
+        citizen.logisticsOrder = null;
+        citizen.carrying = null;
+      }
       handleArtifactPeacefulInheritance(state, citizen, civ, deadIds);
       if (citizen.isHero) {
         hooks.onHeroDied(citizen, settlement, civ);
@@ -320,6 +325,10 @@ export function stepCitizensAndSettlements(
               ? 'freezing'
               : 'illness';
       deadIds.add(citizen.id);
+      if (citizen.logisticsOrder) {
+        citizen.logisticsOrder = null;
+        citizen.carrying = null;
+      }
       handleArtifactPeacefulInheritance(state, citizen, civ, deadIds);
       if (citizen.isHero) {
         hooks.onHeroDied(citizen, settlement, civ);
@@ -357,7 +366,31 @@ export function stepCitizensAndSettlements(
       citizen.walkPhase += dtSim * 8.5 * speedMult;
       citizen.stats.steps += dtSim;
 
-      if (distSq3(pos, targetTile.center) < distSq3(pos, currentTile.center)) {
+      if (citizen.state === 'logistics') {
+        let bestId = citizen.tileId;
+        let bestDist = distSq3(pos, state.tiles[bestId].center);
+        for (const nId of currentTile.neighbors) {
+          const d = distSq3(pos, state.tiles[nId].center);
+          if (d < bestDist) {
+            bestDist = d;
+            bestId = nId;
+          }
+        }
+        if (distSq3(pos, targetTile.center) < bestDist) {
+          bestId = targetTile.id;
+        }
+        if (bestId !== citizen.tileId) {
+          citizen.tileId = bestId;
+          const steppedTile = state.tiles[bestId];
+          if (steppedTile && !steppedTile.isWater && steppedTile.roadWear < 1) {
+            const prev = steppedTile.roadWear;
+            steppedTile.roadWear = Math.min(1, steppedTile.roadWear + (hasCart ? 0.028 : 0.015));
+            if (Math.floor(prev * 8) !== Math.floor(steppedTile.roadWear * 8)) {
+              state.dirtyTiles.add(bestId);
+            }
+          }
+        }
+      } else if (distSq3(pos, targetTile.center) < distSq3(pos, currentTile.center)) {
         citizen.tileId = targetTile.id;
         if (!targetTile.isWater && targetTile.roadWear < 1) {
           const prev = targetTile.roadWear;
@@ -371,7 +404,7 @@ export function stepCitizensAndSettlements(
       if (arrived) {
         citizen.tileId = targetTile.id;
         citizen.targetTileId = null;
-        citizen.workTimer = rng.range(2.6, 4.6);
+        citizen.workTimer = citizen.state === 'logistics' ? 0.6 : rng.range(2.6, 4.6);
         checkTileDiscoveries(state, targetTile.id, citizen, settlement, civ, hooks);
       }
       continue;
@@ -588,6 +621,130 @@ const FOOD_DEPOSITS = (Object.keys(DEPOSIT_HARVEST_TABLE) as ResourceType[]).fil
   return good !== undefined && GOOD_BY_ID.get(good)?.isFood === true;
 });
 
+/** Edible ration priority for intra-civ city-to-city logistics. */
+const LOGISTICS_EDIBLE_GOODS: GoodId[] = ['salted_food', 'cheese', 'honey', 'food', 'bread'];
+
+function getLogisticsDonorReserve(good: GoodId, donorPop: number): number {
+  if (good === 'water' || GOOD_BY_ID.get(good)?.isFood) return donorPop * 1.5 + 4;
+  if (good === 'wood' || good === 'stone') return 6;
+  return 3;
+}
+
+function tryDispatchLogistics(
+  state: WorldState,
+  citizen: Citizen,
+  settlement: Settlement,
+  civ: Civilization,
+  popInSettlement: number,
+): boolean {
+  const civSettlements = state.settlements.filter((s) => s.civId === civ.id);
+  if (civSettlements.length < 2) return false;
+
+  const activeCarriers = state.citizens.filter(
+    (c) => c.state === 'logistics' && c.logisticsOrder?.toSettlementId === settlement.id,
+  );
+  const maxCarriers = Math.min(3, Math.max(1, Math.floor(popInSettlement / 6)));
+  if (activeCarriers.length >= maxCarriers) return false;
+
+  const sTile = state.tiles[settlement.tileId];
+  const sisters = civSettlements
+    .filter((s) => s.id !== settlement.id)
+    .map((other) => ({
+      other,
+      pop: Math.max(1, state.citizens.filter((c) => c.settlementId === other.id).length),
+      dist: angleBetween3(sTile.center, state.tiles[other.tileId].center),
+    }))
+    .sort((a, b) => a.dist - b.dist);
+
+  const findBestDonorForGood = (good: GoodId): { donor: Settlement; donorPop: number } | null => {
+    for (const s of sisters) {
+      const reserve = getLogisticsDonorReserve(good, s.pop);
+      if (getGood(s.other.goods, good) >= reserve + 3) {
+        return { donor: s.other, donorPop: s.pop };
+      }
+    }
+    return null;
+  };
+
+  const assignOrder = (donor: Settlement, good: GoodId): true => {
+    const gMeta = GOOD_BY_ID.get(good);
+    citizen.state = 'logistics';
+    citizen.targetTileId = donor.tileId;
+    citizen.logisticsOrder = {
+      fromSettlementId: donor.id,
+      toSettlementId: settlement.id,
+      good,
+      amount: 0,
+      phase: 'pickup',
+    };
+    citizen.thought = `Bricht nach ${donor.name} auf, um ${gMeta?.icon ?? '📦'} ${gMeta?.label ?? good} für ${settlement.name} zu holen.`;
+    return true;
+  };
+
+  const isAlreadyFetching = (good: GoodId) =>
+    activeCarriers.some((c) => c.logisticsOrder?.good === good);
+
+  // 1. Water priority
+  const waterAmt = getGood(settlement.goods, 'water');
+  if (waterAmt < Math.max(8, popInSettlement * 1.2) && (!isAlreadyFetching('water') || waterAmt < 4)) {
+    const found = findBestDonorForGood('water');
+    if (found) return assignOrder(found.donor, 'water');
+  }
+
+  // 2. Edible rations priority — pick whichever edible good a sister settlement has most surplus of
+  const totalFood = getTotalFood(settlement.goods);
+  if (
+    totalFood < Math.max(10, popInSettlement * 1.4) &&
+    (!activeCarriers.some((c) => c.logisticsOrder && GOOD_BY_ID.get(c.logisticsOrder.good)?.isFood) || totalFood < 4)
+  ) {
+    for (const s of sisters) {
+      let bestFood: GoodId | null = null;
+      let bestSurplus = 0;
+      for (const fg of LOGISTICS_EDIBLE_GOODS) {
+        const surplus = getGood(s.other.goods, fg) - getLogisticsDonorReserve(fg, s.pop);
+        if (surplus >= 3 && surplus > bestSurplus) {
+          bestSurplus = surplus;
+          bestFood = fg;
+        }
+      }
+      if (bestFood) return assignOrder(s.other, bestFood);
+    }
+  }
+
+  // Non-survival goods only dispatch non-critical idle citizens
+  const isCriticalRole =
+    citizen.role === 'guard' ||
+    citizen.role === 'healer' ||
+    (citizen.role === 'builder' && settlement.construction !== null);
+  if (isCriticalRole) return false;
+
+  // 3. Key construction, craft, fuel & spaceport goods in priority order
+  const needsList: { good: GoodId; threshold: number }[] = [
+    { good: 'wood', threshold: 8 },
+    { good: 'stone', threshold: 6 },
+    { good: 'salt', threshold: 4 },
+    { good: 'clothing', threshold: Math.max(4, popInSettlement * 0.4) },
+    { good: 'tools', threshold: 4 },
+    { good: 'coal', threshold: 4 },
+    { good: 'metal', threshold: 4 },
+    { good: 'copper', threshold: 4 },
+    { good: 'steel', threshold: 3 },
+    { good: 'medicine', threshold: 3 },
+  ];
+  if (settlement.buildings.includes('spaceport')) {
+    needsList.push({ good: 'rocket_fuel', threshold: 4 }, { good: 'life_support', threshold: 4 });
+  }
+
+  for (const item of needsList) {
+    if (getGood(settlement.goods, item.good) >= item.threshold) continue;
+    if (isAlreadyFetching(item.good)) continue;
+    const found = findBestDonorForGood(item.good);
+    if (found) return assignOrder(found.donor, item.good);
+  }
+
+  return false;
+}
+
 function chooseNextAction(
   state: WorldState,
   citizen: Citizen,
@@ -599,6 +756,20 @@ function chooseNextAction(
 ): void {
   const sTile = state.tiles[settlement.tileId];
   const hasDonkey = citizen.equipment.includes('donkey');
+
+  if (citizen.state === 'logistics' && citizen.logisticsOrder) {
+    const destId =
+      citizen.logisticsOrder.phase === 'pickup'
+        ? state.settlements.find((s) => s.id === citizen.logisticsOrder!.fromSettlementId)?.tileId
+        : state.settlements.find((s) => s.id === citizen.logisticsOrder!.toSettlementId)?.tileId;
+    if (destId !== undefined) {
+      citizen.targetTileId = destId;
+      return;
+    }
+    citizen.logisticsOrder = null;
+    citizen.carrying = null;
+    citizen.state = 'idle';
+  }
 
   if (citizen.carrying) {
     citizen.state = 'return_resource';
@@ -615,6 +786,11 @@ function chooseNextAction(
     citizen.state = 'rest';
     citizen.targetTileId = settlement.tileId;
     citizen.thought = `Ruht sich am Feuer in ${settlement.name} aus.`;
+    return;
+  }
+
+  // Intra-civilization city-to-city logistics for scarce goods when sister cities have surplus
+  if (tryDispatchLogistics(state, citizen, settlement, civ, popInSettlement)) {
     return;
   }
 
@@ -1012,7 +1188,101 @@ function completeCitizenAction(
   const hasPickaxe = citizen.equipment.includes('pickaxe');
   const hasPlow = citizen.equipment.includes('plow');
   const hasSail = citizen.equipment.includes('sail');
+  const hasCart = citizen.equipment.includes('cart');
   const carryMult = hasDonkey ? 1.8 : 1;
+
+  if (citizen.state === 'logistics') {
+    const order = citizen.logisticsOrder;
+    if (!order) {
+      citizen.carrying = null;
+      citizen.state = 'idle';
+      return;
+    }
+    const gMeta = GOOD_BY_ID.get(order.good);
+    const goodLabel = `${gMeta?.icon ?? '📦'} ${gMeta?.label ?? order.good}`;
+    if (order.phase === 'pickup') {
+      const donor = state.settlements.find((s) => s.id === order.fromSettlementId && s.civId === civ.id);
+      const dest = state.settlements.find((s) => s.id === order.toSettlementId && s.civId === civ.id);
+      if (!donor || !dest) {
+        citizen.logisticsOrder = null;
+        citizen.carrying = null;
+        citizen.targetTileId = settlement.tileId;
+        citizen.state = 'idle';
+        return;
+      }
+      const donorPop = Math.max(1, state.citizens.filter((c) => c.settlementId === donor.id).length);
+      const reserve = getLogisticsDonorReserve(order.good, donorPop);
+      const surplus = Math.floor(getGood(donor.goods, order.good) - reserve);
+      const capacity = 4 + (hasDonkey ? 3 : 0) + (hasCart ? 4 : 0) + Math.min(4, civ.epoch);
+      const taken = Math.min(capacity, Math.max(0, surplus));
+      if (taken <= 0) {
+        citizen.logisticsOrder = null;
+        citizen.carrying = null;
+        citizen.targetTileId = dest.tileId;
+        citizen.state = 'idle';
+        citizen.thought = `Kein Überschuss mehr in ${donor.name} — kehrt nach ${dest.name} zurück.`;
+        return;
+      }
+      addGood(donor.goods, order.good, -taken);
+      syncLegacyStockpile(donor);
+      order.amount = taken;
+      order.phase = 'deliver';
+      citizen.carrying = { kind: order.good, amount: taken };
+      citizen.targetTileId = dest.tileId;
+      donor.logisticsLog = donor.logisticsLog ?? [];
+      donor.logisticsLog.unshift({
+        year: state.year,
+        direction: 'out',
+        otherSettlementName: dest.name,
+        good: order.good,
+        amount: taken,
+      });
+      if (donor.logisticsLog.length > 8) donor.logisticsLog.length = 8;
+      pushMemory(citizen.memories, {
+        year: state.year,
+        icon: gMeta?.icon ?? '📦',
+        text: `Lud ${taken}× ${gMeta?.label ?? order.good} in ${donor.name} für ${dest.name}.`,
+      });
+      citizen.thought = `Liefert ${taken}× ${goodLabel} von ${donor.name} nach ${dest.name}.`;
+      return;
+    }
+
+    // phase === 'deliver'
+    const dest = state.settlements.find((s) => s.id === order.toSettlementId && s.civId === civ.id) ?? settlement;
+    const donor = state.settlements.find((s) => s.id === order.fromSettlementId);
+    const donorName = donor?.name ?? 'Schwesterstadt';
+    if (order.amount > 0) {
+      addGood(dest.goods, order.good, order.amount);
+      syncLegacyStockpile(dest);
+      dest.logisticsLog = dest.logisticsLog ?? [];
+      dest.logisticsLog.unshift({
+        year: state.year,
+        direction: 'in',
+        otherSettlementName: donorName,
+        good: order.good,
+        amount: order.amount,
+      });
+      if (dest.logisticsLog.length > 8) dest.logisticsLog.length = 8;
+      pushMemory(citizen.memories, {
+        year: state.year,
+        icon: '🚚',
+        text: `Lieferte ${order.amount}× ${gMeta?.label ?? order.good} von ${donorName} nach ${dest.name}.`,
+      });
+      if ((order.good === 'water' || gMeta?.isFood) && order.amount >= 5 && rng.chance(0.45)) {
+        hooks.onTicker(
+          '🚚',
+          `${donorName} versorgt ${dest.name} mit ${order.amount}× ${goodLabel}!`,
+          state.tiles[dest.tileId],
+          { citizenId: citizen.id, settlementId: dest.id, civId: civ.id },
+        );
+      }
+      citizen.thought = `Lieferte ${order.amount}× ${goodLabel} aus ${donorName} in ${dest.name} ab.`;
+    }
+    citizen.logisticsOrder = null;
+    citizen.carrying = null;
+    citizen.state = 'idle';
+    return;
+  }
 
   if (citizen.state === 'trade') {
     const partner = state.settlements.find((s) => s.id === citizen.tradePartnerSettlementId);

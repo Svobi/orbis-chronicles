@@ -388,7 +388,25 @@ export function MissionDrawer({ world, onClose, onFlyToColony }: MissionDrawerPr
               {world.colonies.map((colony) => {
                 const civ = world.civilizations.find((c) => c.id === colony.civId);
                 const tier = COLONY_TIER_META[colony.tier];
-                const lowLifeSupport = colony.lifeSupport < 40;
+                const needs = colony.needs ?? {
+                  water: colony.lifeSupport,
+                  food: colony.lifeSupport,
+                  lifeSupport: colony.lifeSupport,
+                  health: Math.round((colony.lifeSupport + colony.morale) / 2),
+                  morale: colony.morale,
+                };
+                const supplyEnRoute = active.some(
+                  (m) => m.targetColonyId === colony.id && m.toBodyId === colony.bodyId,
+                );
+                const barColor = (v: number) =>
+                  v >= 65 ? 'bg-[#34d399]' : v >= 35 ? 'bg-[#f5b942]' : 'bg-[#f87171]';
+                const compactNeeds = [
+                  { icon: '💧', label: 'Wasser', val: needs.water },
+                  { icon: '🍞', label: 'Nahrung', val: needs.food },
+                  { icon: '🫁', label: 'Leben', val: needs.lifeSupport },
+                  { icon: '🩺', label: 'Gesund.', val: needs.health },
+                  { icon: '😊', label: 'Moral', val: needs.morale },
+                ];
                 return (
                   <li key={colony.id} className="obs-card flex flex-col justify-between gap-3 rounded-xl p-4">
                     <div className="space-y-2.5">
@@ -409,21 +427,52 @@ export function MissionDrawer({ world, onClose, onFlyToColony }: MissionDrawerPr
                         </span>
                       </div>
 
-                      <div className="font-display grid grid-cols-2 gap-2 rounded-lg border border-[#2a384a] bg-[#121821]/75 p-2.5 text-xs tabular-nums">
-                        <span className={lowLifeSupport ? 'font-semibold text-[#f87171]' : 'text-[#34d399]'}>
-                          🫁 Lebenserh. {colony.lifeSupport} %
-                        </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {supplyEnRoute && (
+                          <span className="font-display rounded-md border border-[#67d4f1]/45 bg-[#67d4f1]/12 px-2 py-0.5 text-xs font-semibold text-[#67d4f1]">
+                            📦 Nachschub unterwegs
+                          </span>
+                        )}
+                        {colony.hydroponicsActive && (
+                          <span className="font-display rounded-md border border-[#34d399]/45 bg-[#34d399]/12 px-2 py-0.5 text-xs font-semibold text-[#34d399]">
+                            🌱 Hydroponik
+                          </span>
+                        )}
+                        {!supplyEnRoute && colony.shortages.length > 0 && (
+                          <span className="font-display rounded-md border border-[#f87171]/45 bg-[#f87171]/12 px-2 py-0.5 text-xs font-semibold text-[#f87171]">
+                            {colony.shortages[0]}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="space-y-1.5 rounded-lg border border-[#2a384a] bg-[#121821]/75 p-2.5">
+                        {compactNeeds.map((n) => (
+                          <div key={n.label} className="flex items-center gap-2 text-xs">
+                            <span className="w-20 shrink-0 truncate text-[#93a4b8]">
+                              {n.icon} {n.label}
+                            </span>
+                            <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[#0b0f14]">
+                              <div
+                                className={`h-full rounded-full transition-all ${barColor(n.val)}`}
+                                style={{ width: `${Math.max(0, Math.min(100, Math.round(n.val)))}%` }}
+                              />
+                            </div>
+                            <span className="font-display w-9 shrink-0 text-right font-semibold tabular-nums text-[#eef4fa]">
+                              {Math.round(n.val)}%
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="font-display grid grid-cols-3 gap-1.5 rounded-lg border border-[#2a384a] bg-[#121821]/55 px-2.5 py-1.5 text-xs tabular-nums">
                         <span className="text-[#67d4f1]">
-                          ⚡ He-3 {Math.floor(colony.he3Harvested)}
+                          ⚡ {Math.floor(colony.he3Harvested)} He-3
                         </span>
                         <span className="text-[#eef4fa]">
-                          🔩 Titan {Math.floor(colony.titaniumHarvested)}
+                          🔩 {Math.floor(colony.titaniumHarvested)} Ti
                         </span>
-                        <span className="text-[#93a4b8]">
-                          🏠{' '}
-                          {colony.he3ShippedHome > 0
-                            ? `${Math.floor(colony.he3ShippedHome)} He-3 heim`
-                            : 'noch keine Lieferung'}
+                        <span className="text-[#93a4b8] text-right">
+                          🏠 {Math.floor(colony.he3ShippedHome)} heim
                         </span>
                       </div>
 

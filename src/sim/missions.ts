@@ -1,7 +1,7 @@
 import { contactAliensAtBody, getAlienAtBody, packTradeCargo, resolveAlienArrival } from './alienPowers';
 import { getArtifactBonusesForCiv } from './artifacts';
-import { SpaceHooks, foundColony, getBuildMetal, getTitaniumReserve, pushSpaceMemory } from './colonies';
-import { GOOD_BY_ID, MASTERY_BY_ID, addGood, getGood, getMasteryEfficiency, hasAlienTech } from './data/economyCatalog';
+import { SpaceHooks, ensureColonyNeeds, foundColony, getBuildMetal, getTitaniumReserve, pushSpaceMemory } from './colonies';
+import { GOOD_BY_ID, MASTERY_BY_ID, addGood, getGood, getMasteryEfficiency, getTotalFood, hasAlienTech } from './data/economyCatalog';
 import { getJumpDistanceLy } from './galaxy';
 import { isMegaprojectCompleted } from './megaprojects';
 import { advanceMastery, syncLegacyStockpile } from './production';
@@ -143,24 +143,47 @@ function payLaunch(settlement: Settlement, kind: ShipMissionKind): void {
   else addGood(settlement.goods, 'steel', -2);
 }
 
-/** Loads provisions from the launching settlement (never more than it actually has). */
+/** Loads provisions from the launching settlement (never more than it actually has), scaled to target shortages. */
 function packCargo(settlement: Settlement, kind: ShipMissionKind, colony: OffworldColony | null): GoodsStock {
   const cargo: GoodsStock = {};
   const take = (id: GoodId, max: number) => {
     const amt = Math.min(max, Math.floor(getGood(settlement.goods, id)));
     if (amt > 0) {
       addGood(settlement.goods, id, -amt);
-      cargo[id] = amt;
+      cargo[id] = (cargo[id] ?? 0) + amt;
     }
   };
-  // Supplies scale with the colonists who will depend on them (~1.5 years of water & preserved food)
-  const heads = (colony?.population ?? 0) + MISSION_KIND_META[kind].crew;
-  take('life_support', Math.max(kind === 'freighter' ? 3 : 2, Math.ceil(heads * 0.4)));
-  take('water', Math.max(6, Math.ceil(heads * 1.5)));
-  take('salted_food', Math.max(4, Math.ceil(heads * 1.2)));
-  if (getGood(cargo, 'salted_food') < heads) take('cheese', Math.ceil(heads * 0.6));
-  if (getGood(cargo, 'salted_food') + getGood(cargo, 'cheese') < heads) take('honey', Math.ceil(heads * 0.4));
-  take('medicine', 1);
+  const pop = colony?.population ?? 0;
+  const heads = pop + MISSION_KIND_META[kind].crew;
+  const waterLow =
+    colony !== null &&
+    (getGood(colony.goods, 'water') + getGood(colony.goods, 'water_ice') * 2 < pop * 1.4 ||
+      (colony.needs?.water ?? 100) < 55);
+  const foodLow =
+    colony !== null &&
+    (getTotalFood(colony.goods) < pop * 1.4 || (colony.needs?.food ?? 100) < 55);
+  const lsLow =
+    colony !== null &&
+    (getGood(colony.goods, 'life_support') < Math.max(3, pop * 0.5) || (colony.needs?.lifeSupport ?? 100) < 55);
+  const medLow =
+    colony !== null &&
+    (getGood(colony.goods, 'medicine') < Math.max(1, Math.ceil(pop * 0.15)) || (colony.needs?.health ?? 100) < 60);
+
+  // Supplies scale with the colonists and actual colony shortages
+  take('life_support', Math.max(kind === 'freighter' ? 3 : 2, Math.ceil(heads * (lsLow ? 0.8 : 0.4))));
+  take('water', Math.max(6, Math.ceil(heads * (waterLow ? 2.5 : 1.5))));
+
+  const wantFood = Math.max(4, Math.ceil(heads * (foodLow ? 2.4 : 1.2)));
+  const foodOrder: GoodId[] = ['salted_food', 'cheese', 'honey', 'bread', 'food'];
+  let packedFood = 0;
+  for (const fg of foodOrder) {
+    if (packedFood >= wantFood) break;
+    const before = getGood(cargo, fg);
+    take(fg, wantFood - packedFood);
+    packedFood += getGood(cargo, fg) - before;
+  }
+
+  take('medicine', medLow ? Math.max(2, Math.ceil(Math.max(4, pop) * 0.35)) : 1);
   if (kind === 'freighter' && colony?.tier === 'dome' && !colony.buildings.includes('lunar_observatory')) {
     take('lenses', 2);
     take('precision_optics', 1);
@@ -366,8 +389,8 @@ export function launchReturnFreighter(
 }
 
 /**
- * Water-rich colonies (e.g. on Kryos-II) ship drinking water & melted ice to a needy sister colony.
- * Returns null when the source cannot spare at least 6 water.
+ * Water-rich or hydroponics-rich colonies (e.g. Kryos-II) ship drinking water / melted ice and/or
+ * surplus rations to a needy sister colony. Returns null when the source cannot spare enough.
  */
 export function launchColonySupplyFreighter(
   state: WorldState,
@@ -376,36 +399,69 @@ export function launchColonySupplyFreighter(
   target: OffworldColony,
   hooks: SpaceHooks,
 ): ShipMission | null {
-  const reserve = Math.ceil(source.population * 1.5);
+  const reserveWater = Math.ceil(source.population * 1.5);
+  const targetNeedsWater =
+    getGood(target.goods, 'water') + getGood(target.goods, 'water_ice') * 2 < target.population * 1.4 ||
+    (target.needs?.water ?? 100) < 55;
+  const targetNeedsFood =
+    getTotalFood(target.goods) < target.population * 1.4 || (target.needs?.food ?? 100) < 55;
+
   const ice = Math.max(0, Math.floor(getGood(source.goods, 'water_ice')));
-  const water = Math.min(24, Math.floor(getGood(source.goods, 'water') + ice * 2 - reserve));
-  if (water < 6) return null;
-  // Melt only as much ice (1 → 2 water) as the shipment needs beyond the liquid stock
-  const meltIce = Math.min(ice, Math.max(0, Math.ceil((water + reserve - getGood(source.goods, 'water')) / 2)));
-  addGood(source.goods, 'water_ice', -meltIce);
-  addGood(source.goods, 'water', meltIce * 2 - water);
+  const availWater = Math.floor(getGood(source.goods, 'water') + ice * 2 - reserveWater);
+  const water = targetNeedsWater && availWater >= 6 ? Math.min(24, availWater) : 0;
+
+  const reserveFood = Math.ceil(source.population * 1.5);
+  const availFood = Math.floor(getTotalFood(source.goods) - reserveFood);
+  let foodToShip = targetNeedsFood && availFood >= 4 ? Math.min(16, availFood) : 0;
+
+  if (water < 6 && foodToShip < 4) return null;
+
+  const cargo: GoodsStock = {};
+  if (water >= 6) {
+    // Melt only as much ice (1 → 2 water) as the shipment needs beyond the liquid stock
+    const meltIce = Math.min(ice, Math.max(0, Math.ceil((water + reserveWater - getGood(source.goods, 'water')) / 2)));
+    addGood(source.goods, 'water_ice', -meltIce);
+    addGood(source.goods, 'water', meltIce * 2 - water);
+    cargo.water = water;
+  }
+  if (foodToShip >= 4) {
+    const foodOrder: GoodId[] = ['food', 'salted_food', 'cheese', 'honey', 'bread'];
+    for (const fg of foodOrder) {
+      if (foodToShip <= 0) break;
+      const avail = Math.floor(getGood(source.goods, fg));
+      if (avail <= 0) continue;
+      const takeAmt = Math.min(avail, foodToShip);
+      addGood(source.goods, fg, -takeAmt);
+      cargo[fg] = (cargo[fg] ?? 0) + takeAmt;
+      foodToShip -= takeAmt;
+    }
+  }
+  if (Object.keys(cargo).length === 0) return null;
+
   const travel = travelYearsBetween(state, civ, source.bodyId, target.bodyId, civ.mastery.astro_craft >= 55 ? 'fusion' : 'chemical');
   const now = getYearFraction(state);
   const flights = state.missions.filter((m) => m.civId === civ.id).length;
+  const label = water >= 6 && Object.keys(cargo).length > 1 ? 'Versorgungsfrachter' : water >= 6 ? 'Eisfrachter' : 'Agrarfrachter';
+  const icon = water >= 6 ? '🧊' : '🌱';
   const mission: ShipMission = {
     id: hooks.nextId(),
     civId: civ.id,
     kind: 'freighter',
     status: 'en_route',
-    name: `${SHIP_NAMES[(civ.id + flights) % SHIP_NAMES.length]} ${flights + 1} (Eisfrachter)`,
+    name: `${SHIP_NAMES[(civ.id + flights) % SHIP_NAMES.length]} ${flights + 1} (${label})`,
     fromBodyId: source.bodyId,
     toBodyId: target.bodyId,
     fromSettlementId: null,
     targetColonyId: target.id,
     launchYear: Number(now.toFixed(3)),
     arrivalYear: Number((now + travel.years).toFixed(3)),
-    cargo: { water },
+    cargo,
     crew: 0,
     drive: travel.drive,
     note: '',
   };
-  pushSpaceMemory(source.chronicle, { year: state.year, icon: '🧊', text: `Eisfrachter mit ${water}× 💧 an ${target.name} entsandt.` }, 24);
-  hooks.onTicker('🧊', `${source.name} schickt einen Eisfrachter mit ${water}× 💧 zur durstigen Kolonie ${target.name}!`, null, {
+  pushSpaceMemory(source.chronicle, { year: state.year, icon, text: `${label} (${formatCargo(cargo)}) an ${target.name} entsandt.` }, 24);
+  hooks.onTicker(icon, `${source.name} schickt einen ${label} (${formatCargo(cargo)}) zur Kolonie ${target.name}!`, null, {
     civId: civ.id,
   });
   addMission(state, mission);
@@ -492,7 +548,19 @@ function resolveArrival(state: WorldState, mission: ShipMission, hooks: SpaceHoo
   } else {
     for (const [k, v] of Object.entries(mission.cargo)) addGood(colony.goods, k as GoodId, v ?? 0);
     colony.population += mission.crew;
-    if (mission.kind === 'colony_ship') colony.lifeSupport = Math.min(100, colony.lifeSupport + 10);
+    const needs = ensureColonyNeeds(colony);
+    if ((mission.cargo.water ?? 0) > 0) needs.water = Math.min(100, needs.water + Math.min(35, Math.round((mission.cargo.water ?? 0) * 2)));
+    const foodDelivered =
+      (mission.cargo.salted_food ?? 0) +
+      (mission.cargo.cheese ?? 0) +
+      (mission.cargo.honey ?? 0) +
+      (mission.cargo.bread ?? 0) +
+      (mission.cargo.food ?? 0);
+    if (foodDelivered > 0) needs.food = Math.min(100, needs.food + Math.min(35, Math.round(foodDelivered * 2)));
+    if ((mission.cargo.life_support ?? 0) > 0) needs.lifeSupport = Math.min(100, needs.lifeSupport + 20);
+    if ((mission.cargo.medicine ?? 0) > 0) needs.health = Math.min(100, needs.health + 15);
+    if (mission.kind === 'colony_ship') needs.lifeSupport = Math.min(100, needs.lifeSupport + 10);
+    colony.lifeSupport = needs.lifeSupport;
     mission.note = `Gelandet bei ${colony.name}: ${mission.crew > 0 ? `+${mission.crew} Siedler, ` : ''}${formatCargo(mission.cargo)}`;
     pushSpaceMemory(
       colony.chronicle,

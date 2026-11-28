@@ -6,7 +6,6 @@ import { isMegaprojectCompleted } from './megaprojects';
 import { isTerraformableExoplanet } from './terraform';
 import {
   DEPOSIT_HARVEST_TABLE,
-  MASTERY_BY_ID,
   addGood,
   consumeEdibleFood,
   getGood,
@@ -20,12 +19,31 @@ import {
   CelestialBodyId,
   Civilization,
   ColonyBuildingType,
+  ColonyNeeds,
   ColonyTier,
   MemoryEntry,
   OffworldColony,
   ShipMission,
   WorldState,
 } from './types';
+
+function clampNeed(value: number): number {
+  return Math.max(0, Math.min(100, Math.round(value)));
+}
+
+/** Ensures `colony.needs` exists (migrating legacy colonies cleanly). */
+export function ensureColonyNeeds(colony: OffworldColony): ColonyNeeds {
+  if (!colony.needs) {
+    colony.needs = {
+      water: colony.lifeSupport,
+      food: colony.lifeSupport,
+      lifeSupport: colony.lifeSupport,
+      health: Math.round((colony.lifeSupport + colony.morale) / 2),
+      morale: colony.morale,
+    };
+  }
+  return colony.needs;
+}
 
 /** Hooks shared by the Phase 6A space layer (colonies, missions & space AI). */
 export interface SpaceHooks extends ProductionHooks {
@@ -151,8 +169,16 @@ export function foundColony(
     population: Math.max(2, mission.crew),
     goods: { ...mission.cargo },
     buildings: ['landing_pad'],
-    lifeSupport: 70,
-    morale: 70,
+    lifeSupport: 75,
+    morale: 75,
+    needs: {
+      water: 80,
+      food: 80,
+      lifeSupport: 75,
+      health: 85,
+      morale: 75,
+    },
+    hydroponicsActive: false,
     shortages: [],
     chronicle: [{ year: state.year, icon: '🌕', text: `Gegründet von der Crew der „${mission.name}“.` }],
     he3Harvested: 0,
@@ -226,46 +252,96 @@ export function stepColoniesYearly(state: WorldState, rng: SeededRng, hooks: Spa
     const pop = Math.max(1, colony.population);
     const ccEff = getMasteryEfficiency(civ.mastery.colony_craft);
     const note = (icon: string, text: string) => pushSpaceMemory(colony.chronicle, { year: state.year, icon, text }, 24);
+    const needs = ensureColonyNeeds(colony);
 
-    // 1. Melt water ice for drinking water
-    const needWater = pop * 0.5;
-    if (getGood(g, 'water') < needWater && getGood(g, 'water_ice') >= 1) {
-      const melt = Math.min(getGood(g, 'water_ice'), Math.ceil(needWater / 2));
+    // 1. Melt water ice for drinking water & track water need
+    const leak = 1 / Math.sqrt(Math.max(0.3, ccEff));
+    const wantWater = pop * 0.5 * leak;
+    if (getGood(g, 'water') < wantWater && getGood(g, 'water_ice') >= 1) {
+      const melt = Math.min(getGood(g, 'water_ice'), Math.ceil(wantWater / 2));
       addGood(g, 'water_ice', -melt);
       addGood(g, 'water', melt * 2);
     }
-
-    // 2. Hydroponics (colony_craft >= 55 %) grow food inside the domes
-    if (civ.mastery.colony_craft >= 55) addGood(g, 'food', Number((pop * 0.3 * ccEff).toFixed(1)));
-
-    // 3. Life support: leaky early habitats consume far more (Learning by Doing!); terraformed worlds cut kit need by 75%
-    const leak = 1 / Math.sqrt(Math.max(0.3, ccEff));
-    const terraformedMult = body.terraformed ? 0.25 : 1;
-    const wantWater = pop * 0.5 * leak;
-    const wantFood = pop * 0.5 * leak;
-    const wantKits = pop * 0.2 * leak * terraformedMult;
     const gotWater = Math.min(getGood(g, 'water'), wantWater);
     addGood(g, 'water', -gotWater);
+    const waterCov = wantWater > 0 ? gotWater / wantWater : 1;
+    needs.water = clampNeed(needs.water + (waterCov - 0.65) * 55 + (body.terraformed ? 5 : 0));
+
+    // 2. Hydroponics (colony_craft >= 55 %) grow food ONLY when the colony has enough water
+    const hydroActive = civ.mastery.colony_craft >= 55 && gotWater >= wantWater * 0.5;
+    colony.hydroponicsActive = hydroActive;
+    if (hydroActive) addGood(g, 'food', Number((pop * 0.3 * ccEff).toFixed(1)));
+
+    const wantFood = pop * 0.5 * leak;
     const gotFood = consumeEdibleFood(g, wantFood);
+    const foodCov = wantFood > 0 ? gotFood / wantFood : 1;
+    needs.food = clampNeed(needs.food + (foodCov - 0.65) * 55);
+
+    // 3. Life support: leaky early habitats consume far more; terraformed worlds cut kit need by 75 %
+    const terraformedMult = body.terraformed ? 0.25 : 1;
+    const wantKits = pop * 0.2 * leak * terraformedMult;
     const gotKits = Math.min(getGood(g, 'life_support'), wantKits);
     addGood(g, 'life_support', -gotKits);
-    const coverage = (gotWater / wantWater) * 0.4 + (gotFood / wantFood) * 0.4 + (gotKits / wantKits) * 0.2;
-    colony.lifeSupport = Math.round(Math.max(0, Math.min(100, colony.lifeSupport + (coverage - 0.6) * 45 + (body.terraformed ? 6 : 0))));
+    const kitCov = wantKits > 0 ? gotKits / wantKits : 1;
+    const hasPressureDome = colony.buildings.includes('pressure_dome');
+    const lsCoverage = kitCov * 0.6 + waterCov * 0.2 + foodCov * 0.2;
+    needs.lifeSupport = clampNeed(
+      needs.lifeSupport + (lsCoverage - 0.6) * 45 + (hasPressureDome ? 3 : 0) + (body.terraformed ? 6 : 0),
+    );
+    colony.lifeSupport = needs.lifeSupport;
+
+    // 3b. Health & radiation/low-gravity medicine consumption
+    const hazard = body.terraformed ? 0.05 : body.kind === 'moon' ? 0.14 : 0.22;
+    const wantMed = Math.max(0.5, pop * hazard * 0.5);
+    const gotMed = Math.min(getGood(g, 'medicine'), wantMed);
+    addGood(g, 'medicine', -gotMed);
+    const medCov = wantMed > 0 ? gotMed / wantMed : 1;
+    if (needs.water < 25 || needs.food < 25 || needs.lifeSupport < 25) {
+      let drain = 0;
+      if (needs.water < 25) drain += 18;
+      if (needs.food < 25) drain += 16;
+      if (needs.lifeSupport < 25) drain += 18;
+      needs.health = clampNeed(needs.health - drain + (medCov >= 0.8 ? 4 : 0));
+    } else if (needs.water >= 50 && needs.food >= 50 && needs.lifeSupport >= 50 && (medCov >= 0.7 || body.terraformed)) {
+      const targetHealth = body.terraformed ? 98 : 92 + Math.round(medCov * 8);
+      needs.health = clampNeed(needs.health + Math.max(4, Math.round((targetHealth - needs.health) * 0.45)));
+    } else {
+      const medGap = 1 - medCov;
+      const delta = body.terraformed ? 3 : -Math.round(hazard * 35 * medGap) + (medCov > 0.4 ? 2 : 0);
+      needs.health = clampNeed(needs.health + delta);
+    }
+
+    // 3c. Morale driven by all core needs + colony landmarks/megaprojects
     const hasObservatory = colony.buildings.includes('lunar_observatory');
     const mirrorMorale = isMegaprojectCompleted(state, 'terraform_mirror') ? 15 : 0;
-    const moraleTarget = colony.lifeSupport * 0.6 + 30 + (hasObservatory ? 10 : 0) + mirrorMorale;
-    colony.morale = Math.round(Math.min(100, colony.morale + (moraleTarget - colony.morale) * 0.4));
+    const avgCore = (needs.water + needs.food + needs.lifeSupport + needs.health) / 4;
+    const moraleTarget = Math.min(
+      100,
+      avgCore + (hasObservatory ? 10 : 0) + (hasPressureDome ? 6 : 0) + mirrorMorale + (body.terraformed ? 10 : 0),
+    );
+    needs.morale = clampNeed(needs.morale + (moraleTarget - needs.morale) * 0.45);
+    colony.morale = needs.morale;
 
-    if (colony.lifeSupport < 20 && rng.chance(0.5)) {
+    // 3d. Real Colony Mortality when core needs collapse
+    const criticalFailure = needs.health < 20 || colony.lifeSupport < 20 || (needs.water < 12 && needs.food < 12);
+    const deathChance = needs.health <= 10 || colony.lifeSupport <= 10 ? 1 : 0.6;
+    if (criticalFailure && rng.chance(deathChance)) {
       colony.population = Math.max(0, colony.population - 1);
-      const thought = MASTERY_BY_ID.get('colony_craft')?.failureThought ?? 'Ein Leck in der Kuppel!';
-      note('⚠️', `${thought} (Lebenserhaltung ${colony.lifeSupport} %, ein Siedler verloren)`);
-      hooks.onTicker('⚠️', `${colony.name} (${civ.name}): ${thought}`, null, { civId: civ.id });
+      const cause =
+        needs.water < 15
+          ? 'Verdurstet'
+          : needs.food < 15
+            ? 'Verhungert'
+            : colony.lifeSupport < 20
+              ? 'Lebenserhaltung versagt'
+              : 'Strahlenkrankheit';
+      note('⚠️', `${cause} — ein Siedler verloren (💧 ${needs.water} % · 🍞 ${needs.food} % · 🩺 ${needs.health} %)`);
+      hooks.onTicker('⚠️', `${colony.name} (${civ.name}): ${cause} — ein Siedler verloren!`, null, { civId: civ.id });
     }
     if (colony.population <= 0) {
       state.colonies = state.colonies.filter((c) => c.id !== colony.id);
       tile.ownerCivId = null;
-      const msg = `🕯️ Die Mond-Kolonie „${colony.name}“ von ${civ.name} wurde aufgegeben — die Lebenserhaltung versagte.`;
+      const msg = `🕯️ Die Kolonie „${colony.name}“ von ${civ.name} auf ${body.name} wurde aufgegeben — niemand hat überlebt.`;
       pushSpaceMemory(state.chronicle, { year: state.year, icon: '🕯️', text: msg }, 50);
       hooks.onTicker('🕯️', msg, null, { civId: civ.id });
       continue;
@@ -372,6 +448,7 @@ export function stepColoniesYearly(state: WorldState, rng: SeededRng, hooks: Spa
       addGood(g, 'helium3', -2);
       addGood(g, 'fusion_cell', 1);
       colony.lifeSupport = Math.min(100, colony.lifeSupport + 4);
+      needs.lifeSupport = colony.lifeSupport;
     }
     const unexcavatedRuin = state.xenoSites.some((x) => x.bodyId === colony.bodyId && !x.recoveredByCivIds.includes(civ.id));
     if (!colony.buildings.includes('xeno_lab') && unexcavatedRuin && colony.population >= 4 && getBuildMetal(colony) >= 3) {
@@ -406,6 +483,9 @@ export function stepColoniesYearly(state: WorldState, rng: SeededRng, hooks: Spa
     const yearsOfSupplies = Math.min(getGood(g, 'water') + getGood(g, 'water_ice') * 2, getTotalFood(g)) / (pop * 0.5);
     if (
       colony.lifeSupport >= 70 &&
+      needs.water >= 65 &&
+      needs.food >= 65 &&
+      needs.health >= 65 &&
       yearsOfSupplies >= 2 &&
       colony.population < COLONY_TIER_META[colony.tier].popCap &&
       rng.chance(0.35)
@@ -424,10 +504,11 @@ export function stepColoniesYearly(state: WorldState, rng: SeededRng, hooks: Spa
 
     // 9. Shortage warnings for the inspector
     const shortages: string[] = [];
-    if (getGood(g, 'water') + getGood(g, 'water_ice') * 2 < pop * 0.5) shortages.push('💧 Wasser knapp');
-    if (getTotalFood(g) < pop * 0.5) shortages.push('🍞 Proviant knapp');
-    if (getGood(g, 'life_support') < pop * 0.2) shortages.push('🫁 Lebenserhaltungs-Kits knapp');
-    if (colony.lifeSupport < 40) shortages.push(`⚠️ Lebenserhaltung kritisch (${colony.lifeSupport} %)`);
+    if (getGood(g, 'water') + getGood(g, 'water_ice') * 2 < pop * 0.6 || needs.water < 45) shortages.push('💧 Wasser knapp');
+    if (getTotalFood(g) < pop * 0.6 || needs.food < 45) shortages.push('🍞 Rationen knapp');
+    if (getGood(g, 'life_support') < pop * 0.25 || needs.lifeSupport < 45) shortages.push('🫁 Lebenserhaltung knapp');
+    if (getGood(g, 'medicine') < Math.max(1, Math.ceil(pop * 0.15))) shortages.push('🩺 Medizin knapp');
+    if (needs.health < 45) shortages.push('⚠️ Gesundheit kritisch');
     colony.shortages = shortages;
   }
 }

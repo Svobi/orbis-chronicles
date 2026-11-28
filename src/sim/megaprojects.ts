@@ -246,6 +246,7 @@ export function completeMegaproject(
   } else if (proj.id === 'terraform_mirror') {
     for (const c of state.colonies) {
       c.morale = Math.min(100, c.morale + 15);
+      if (c.needs) c.needs.morale = c.morale;
     }
   } else if (proj.id === 'dyson_swarm') {
     for (const civ of state.civilizations) {

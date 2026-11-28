@@ -41,7 +41,7 @@ import {
   needsOverwriteWarning,
 } from './creationPowers';
 import { annexDistrictTile, findAdjacentSettlement, getSettlementSpaceUsage, getSettlementTileIds, isBuildableDistrictLand } from './citySpace';
-import { SpaceHooks, applyScanProgress, pushSpaceMemory, stepColoniesYearly } from './colonies';
+import { SpaceHooks, applyScanProgress, ensureColonyNeeds, pushSpaceMemory, stepColoniesYearly } from './colonies';
 import { ACTION_BY_ID, EPOCH_NAMES, MAX_EPOCH, PICKUP_META, RESOURCE_LABELS } from './data/catalog';
 import {
   GOOD_BY_ID,
@@ -1590,6 +1590,7 @@ export class WorldEngine {
       lastSpoiledFood: 0,
       coolingActive: false,
       tradeLog: [],
+      logisticsLog: [],
       housingCapacity: 15,
       happiness: 72,
       happinessFactors: [{ label: 'Aufbruchstimmung', delta: +15 }],
@@ -1668,6 +1669,7 @@ export class WorldEngine {
         tileId: tile.id,
         targetTileId: null,
         tradePartnerSettlementId: null,
+        logisticsOrder: null,
         workTimer: this.rng.range(0.2, 1.5),
         needs: initNeeds,
         carrying: null,
@@ -1745,6 +1747,7 @@ export class WorldEngine {
       tileId: settlement.tileId,
       targetTileId: null,
       tradePartnerSettlementId: null,
+      logisticsOrder: null,
       workTimer: 0.6,
       needs: createInitialNeeds(),
       carrying: null,
@@ -2741,7 +2744,11 @@ export class WorldEngine {
       addGood(colony.goods, 'life_support', 6);
       addGood(colony.goods, 'water', 10);
       addGood(colony.goods, 'salted_food', 6);
-      colony.lifeSupport = Math.min(100, colony.lifeSupport + 25);
+      const needs = ensureColonyNeeds(colony);
+      needs.lifeSupport = Math.min(100, needs.lifeSupport + 25);
+      needs.water = Math.min(100, needs.water + 25);
+      needs.food = Math.min(100, needs.food + 20);
+      colony.lifeSupport = needs.lifeSupport;
       pushSpaceMemory(colony.chronicle, { year: s.year, icon: '📦', text: 'Eine Versorgungskapsel des Weltgeists schwebte herab!' }, 24);
       const msg = `📦 Versorgungskapsel landet bei ${colony.name}: +6 Lebenserhaltung, +10 Wasser, +6 Proviant!`;
       this.pushTicker('📦', msg, null, { civId: colony.civId });
@@ -3183,6 +3190,7 @@ export class WorldEngine {
         lastSpoiledFood: 0,
         coolingActive: false,
         tradeLog: [],
+        logisticsLog: [],
         housingCapacity: 12,
         happiness: 74,
         happinessFactors: [{ label: 'Neuer Aufbruch', delta: +12 }],

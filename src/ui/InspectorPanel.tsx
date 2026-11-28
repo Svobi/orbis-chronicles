@@ -66,6 +66,7 @@ import {
 import { DECREE_BY_ID } from '../sim/decrees';
 import { DIPLOMACY_STATUS_META } from '../sim/diplomacyAndEvents';
 import { WorldEngine } from '../sim/engine';
+import { MISSION_KIND_META, getYearFraction } from '../sim/missions';
 import { WONDER_BY_ID } from '../sim/mythsAndWonders';
 import { XENO_FRAGMENT_META } from '../sim/xeno';
 import {
@@ -196,6 +197,7 @@ const CITIZEN_STATE_LABELS: Record<CitizenState, string> = {
   pilgrimage: 'Pilgert zu einem Wahrzeichen',
   trade: 'Handelt mit Nachbarvolk',
   patrol: 'Patrouilliert die Grenzen',
+  logistics: '🚚 Logistik-Transport',
 };
 
 type NeedKey = Exclude<keyof CitizenNeeds, 'happiness'>;
@@ -704,6 +706,26 @@ export function InspectorPanel({
                   </span>
                 </div>
 
+                {citizen.state === 'logistics' && citizen.logisticsOrder && (() => {
+                  const order = citizen.logisticsOrder;
+                  const fromSt = state.settlements.find((s) => s.id === order.fromSettlementId);
+                  const toSt = state.settlements.find((s) => s.id === order.toSettlementId);
+                  const gMeta = GOOD_BY_ID.get(order.good);
+                  return (
+                    <div className="flex items-center justify-between gap-2 rounded-md border border-[#67d4f1]/35 bg-[#121821] px-2.5 py-1.5 text-xs">
+                      <span className="truncate text-[#eef4fa]">
+                        {order.phase === 'pickup'
+                          ? `Holung bei ${fromSt?.name ?? 'Schwesterstadt'}`
+                          : `Lieferung nach ${toSt?.name ?? 'Heimatstadt'}`}
+                      </span>
+                      <span className="font-display shrink-0 font-semibold tabular-nums text-[#34d399]">
+                        {gMeta?.icon ?? '📦'} {gMeta?.label ?? order.good}
+                        {order.amount > 0 ? ` (${order.amount}×)` : ''}
+                      </span>
+                    </div>
+                  );
+                })()}
+
                 <p className="rounded-md border border-[#67d4f1]/25 bg-[#0b0f14]/65 px-3 py-2 text-xs italic leading-relaxed text-[#eef4fa]">
                   „{citizen.thought}“
                 </p>
@@ -994,6 +1016,13 @@ export function InspectorPanel({
         .map((meta) => ({ meta, qty: settlement.goods[meta.id] ?? 0 }))
         .filter((g) => g.qty >= 0.5),
     })).filter((c) => c.goods.length > 0);
+    const activeLogisticsCarriers = state.citizens.filter(
+      (c) =>
+        c.state === 'logistics' &&
+        c.logisticsOrder &&
+        (c.logisticsOrder.toSettlementId === settlement.id || c.logisticsOrder.fromSettlementId === settlement.id),
+    );
+    const logisticsLog = settlement.logisticsLog ?? [];
 
     return (
       <>
@@ -1402,6 +1431,72 @@ export function InspectorPanel({
                       </span>
                     ))}
                   </div>
+                </section>
+              )}
+
+              {/* Intra-Civ Interne Logistik */}
+              {(logisticsLog.length > 0 || activeLogisticsCarriers.length > 0) && (
+                <section className="space-y-2">
+                  <h3 className="flex items-center gap-1.5 text-xs font-semibold text-[#eef4fa]">
+                    <span>🚚</span>
+                    <span>Interne Logistik</span>
+                  </h3>
+                  {activeLogisticsCarriers.length > 0 && (
+                    <div className="space-y-1">
+                      {activeLogisticsCarriers.map((carrier) => {
+                        const order = carrier.logisticsOrder!;
+                        const gMeta = GOOD_BY_ID.get(order.good);
+                        const fromSt = state.settlements.find((s) => s.id === order.fromSettlementId);
+                        const toSt = state.settlements.find((s) => s.id === order.toSettlementId);
+                        return (
+                          <div
+                            key={carrier.id}
+                            className="obs-card flex items-center justify-between gap-2 rounded-lg border-[#67d4f1]/35 px-3 py-1.5 text-xs"
+                          >
+                            <span className="truncate text-[#eef4fa]">
+                              🚚 {carrier.name}:{' '}
+                              <span className="text-[#93a4b8]">
+                                {order.phase === 'pickup'
+                                  ? `holt bei ${fromSt?.name ?? '—'}`
+                                  : `liefert nach ${toSt?.name ?? '—'}`}
+                              </span>
+                            </span>
+                            <span className="font-display shrink-0 font-semibold tabular-nums text-[#67d4f1]">
+                              {gMeta?.icon ?? '📦'} {order.amount > 0 ? `${order.amount}×` : gMeta?.label ?? order.good}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {logisticsLog.length > 0 && (
+                    <div className="space-y-1.5">
+                      {logisticsLog.slice(0, 6).map((entry, idx) => {
+                        const gMeta = GOOD_BY_ID.get(entry.good);
+                        const isIn = entry.direction === 'in';
+                        return (
+                          <div
+                            key={`${entry.year}-${entry.good}-${idx}`}
+                            className="obs-card flex items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-xs text-[#eef4fa]"
+                          >
+                            <span className="truncate">
+                              <span className="font-display tabular-nums text-[#93a4b8]">J. {entry.year}</span>{' '}
+                              <span className="text-[#93a4b8]">{isIn ? 'von' : 'an'}</span>{' '}
+                              <span className="font-medium">{entry.otherSettlementName}</span>
+                            </span>
+                            <span
+                              className={`font-display shrink-0 font-semibold tabular-nums ${
+                                isIn ? 'text-[#34d399]' : 'text-[#f5b942]'
+                              }`}
+                            >
+                              {isIn ? '+' : '−'}
+                              {Math.round(entry.amount)}× {gMeta?.icon ?? '📦'}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </section>
               )}
 
@@ -2526,9 +2621,24 @@ export function InspectorPanel({
   /** Offworld Colony telemetry card (Moon / Exoplanet). */
   const renderColonyCard = (colony: OffworldColony) => {
     const owner = state.civilizations.find((c) => c.id === colony.civId);
+    const body = state.celestialBodies.find((b) => b.id === colony.bodyId);
     const tier = COLONY_TIER_META[colony.tier];
     const scanTarget = state.celestialBodies.find((b) => b.id === 'ares_exo');
     const hasObservatory = colony.buildings.includes('lunar_observatory');
+    const needs = colony.needs ?? {
+      water: colony.lifeSupport,
+      food: colony.lifeSupport,
+      lifeSupport: colony.lifeSupport,
+      health: Math.round((colony.lifeSupport + colony.morale) / 2),
+      morale: colony.morale,
+    };
+    const hydroActive =
+      colony.hydroponicsActive ?? ((owner?.mastery.colony_craft ?? 0) >= 55 && getGood(colony.goods, 'water') > 0);
+    const incomingMissions = state.missions.filter(
+      (m) => m.status === 'en_route' && m.targetColonyId === colony.id && m.toBodyId === colony.bodyId,
+    );
+    const needColor = (val: number) =>
+      val >= 65 ? 'bg-[#34d399]' : val >= 35 ? 'bg-[#f5b942]' : 'bg-[#f87171]';
     const stock = (
       [
         ['helium3', 'He-3'],
@@ -2536,6 +2646,7 @@ export function InspectorPanel({
         ['water_ice', 'Eis'],
         ['water', 'Wasser'],
         ['life_support', 'Leben'],
+        ['medicine', 'Medizin'],
       ] as const
     ).map(([id, label]) => ({
       id,
@@ -2548,7 +2659,9 @@ export function InspectorPanel({
       <section className="obs-card space-y-3 rounded-lg border-[#67d4f1]/45 p-3">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
-            <div className="text-xs font-semibold text-[#67d4f1]">🌕 Mond-Kolonie</div>
+            <div className="text-xs font-semibold text-[#67d4f1]">
+              {body?.icon ?? '🌕'} {body?.kind === 'moon' ? 'Mond-Kolonie' : `${body?.name ?? 'Außenwelt'}-Kolonie`}
+            </div>
             <div className="font-display truncate text-sm font-semibold text-[#eef4fa]">
               {colony.name}
             </div>
@@ -2576,8 +2689,43 @@ export function InspectorPanel({
           </div>
         </div>
 
-        <MeterBar label="🫁 Lebenserhaltung" value={colony.lifeSupport} />
-        <MeterBar label="🙂 Moral" value={colony.morale} />
+        {hydroActive && (
+          <div className="inline-flex items-center gap-1.5 rounded-md border border-[#34d399]/45 bg-[#34d399]/12 px-2.5 py-1 text-xs font-semibold text-[#34d399]">
+            <span>🌱 Hydroponik aktiv</span>
+          </div>
+        )}
+
+        <div className="space-y-2 rounded-lg border border-[#2a384a] bg-[#0b0f14]/60 p-2.5">
+          <MeterBar label="💧 Wasser" value={needs.water} colorClass={needColor(needs.water)} />
+          <MeterBar label="🍞 Nahrung" value={needs.food} colorClass={needColor(needs.food)} />
+          <MeterBar label="🫁 Lebenserhaltung" value={needs.lifeSupport} colorClass={needColor(needs.lifeSupport)} />
+          <MeterBar label="🩺 Medizin & Gesundheit" value={needs.health} colorClass={needColor(needs.health)} />
+          <MeterBar label="😊 Moral" value={needs.morale} colorClass={needColor(needs.morale)} />
+        </div>
+
+        {incomingMissions.length > 0 && (
+          <div className="space-y-1.5 rounded-lg border border-[#67d4f1]/40 bg-[#67d4f1]/8 p-2.5 text-xs">
+            <div className="font-semibold text-[#67d4f1]">📦 Nachschub unterwegs ({incomingMissions.length})</div>
+            {incomingMissions.map((m) => {
+              const eta = Math.max(0, m.arrivalYear - getYearFraction(state));
+              const cargoIcons = Object.entries(m.cargo)
+                .filter(([, v]) => (v ?? 0) > 0)
+                .map(([k, v]) => `${Math.round(v ?? 0)}× ${GOOD_BY_ID.get(k as never)?.icon ?? '📦'}`)
+                .join(' ');
+              return (
+                <div key={m.id} className="flex items-center justify-between gap-2 text-[#eef4fa]">
+                  <span className="truncate">
+                    {MISSION_KIND_META[m.kind].icon} {m.name}
+                  </span>
+                  <span className="font-display shrink-0 tabular-nums text-[#93a4b8]">
+                    {cargoIcons} · ~{(eta * 12).toFixed(1)} M.
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
         {scanTarget && (
           <MeterBar
             label={`🔭 Scan nach ${scanTarget.name}`}
@@ -2593,7 +2741,7 @@ export function InspectorPanel({
           />
         )}
 
-        <div className="grid grid-cols-5 gap-1.5 text-center text-xs">
+        <div className="grid grid-cols-3 gap-1.5 text-center text-xs">
           {stock.map((g) => (
             <div
               key={g.id}

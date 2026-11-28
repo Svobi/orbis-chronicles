@@ -69,11 +69,82 @@ function planInterstellarLaunch(
   return false;
 }
 
-/** Dry or needy colonies: water < 8, life-support kits < 4 or food < 6. */
+/** Dry, hungry, sick, or life-support-short colonies needing resupply. */
 export function isColonyNeedy(colony: OffworldColony): boolean {
+  const pop = Math.max(1, colony.population);
+  const waterTotal = getGood(colony.goods, 'water') + getGood(colony.goods, 'water_ice') * 2;
+  const foodTotal = getTotalFood(colony.goods);
+  const ls = getGood(colony.goods, 'life_support');
+  const med = getGood(colony.goods, 'medicine');
+  const needs = colony.needs;
   return (
-    getGood(colony.goods, 'water') < 8 || getGood(colony.goods, 'life_support') < 4 || getTotalFood(colony.goods) < 6
+    waterTotal < pop * 1.4 ||
+    foodTotal < pop * 1.4 ||
+    ls < Math.max(3, pop * 0.5) ||
+    (med < Math.max(1, Math.ceil(pop * 0.15)) && (needs?.health ?? 70) < 75) ||
+    (needs !== undefined && (needs.water < 55 || needs.food < 55 || needs.lifeSupport < 55 || needs.health < 55))
   );
+}
+
+/**
+ * Pulls surplus water, rations & medicine from sister home settlements when the spaceport needs
+ * provisions for a colony supply freighter, always protecting each donor's own population reserve.
+ */
+export function provisionSpaceportFromSisterSettlements(
+  state: WorldState,
+  civ: Civilization,
+  site: Settlement,
+  colony: OffworldColony | null,
+): void {
+  const sisters = state.settlements.filter((s) => s.civId === civ.id && s.id !== site.id);
+  if (sisters.length === 0) return;
+  const pop = colony?.population ?? 4;
+  const targets: { good: GoodId; want: number; isFood?: boolean }[] = [
+    { good: 'water', want: Math.max(12, Math.ceil(pop * 2.5)) },
+    { good: 'salted_food', want: Math.max(10, Math.ceil(pop * 2.4)), isFood: true },
+    { good: 'cheese', want: Math.max(6, Math.ceil(pop * 1.2)), isFood: true },
+    { good: 'honey', want: Math.max(4, Math.ceil(pop * 0.8)), isFood: true },
+    { good: 'food', want: Math.max(8, Math.ceil(pop * 1.5)), isFood: true },
+    { good: 'medicine', want: Math.max(3, Math.ceil(pop * 0.4)) },
+  ];
+
+  for (const t of targets) {
+    const have = t.isFood ? getTotalFood(site.goods) : getGood(site.goods, t.good);
+    let missing = Math.max(0, Math.ceil(t.want - have));
+    if (missing <= 0) continue;
+
+    for (const donor of sisters) {
+      if (missing <= 0) break;
+      const donorPop = Math.max(1, state.citizens.filter((c) => c.settlementId === donor.id).length);
+      const reserve = t.good === 'water' || t.isFood ? donorPop * 1.5 + 4 : 3;
+      const surplus = Math.floor(getGood(donor.goods, t.good) - reserve);
+      if (surplus <= 0) continue;
+      const transfer = Math.min(missing, surplus);
+      addGood(donor.goods, t.good, -transfer);
+      addGood(site.goods, t.good, transfer);
+      syncLegacyStockpile(donor);
+      syncLegacyStockpile(site);
+      donor.logisticsLog = donor.logisticsLog ?? [];
+      donor.logisticsLog.unshift({
+        year: state.year,
+        direction: 'out',
+        otherSettlementName: site.name,
+        good: t.good,
+        amount: transfer,
+      });
+      if (donor.logisticsLog.length > 8) donor.logisticsLog.length = 8;
+      site.logisticsLog = site.logisticsLog ?? [];
+      site.logisticsLog.unshift({
+        year: state.year,
+        direction: 'in',
+        otherSettlementName: donor.name,
+        good: t.good,
+        amount: transfer,
+      });
+      if (site.logisticsLog.length > 8) site.logisticsLog.length = 8;
+      missing -= transfer;
+    }
+  }
 }
 
 /** Runs one space recipe at the launch site (lossy at low mastery, always teaches the domain). */
@@ -132,26 +203,30 @@ export function stepSpaceAIYearly(state: WorldState, rng: SeededRng, hooks: Spac
     const colonies = getCivColonies(state, civ.id);
     const enRoute = state.missions.filter((m) => m.civId === civ.id && m.status === 'en_route');
 
-    // 1. Recurring Supply Freighters to dry / needy colonies (one per colony in flight at a time)
+    // 1. Recurring Supply Freighters to dry / hungry / sick colonies (one in-flight per needy colony)
     let suppliedThisYear = false;
     const needy = colonies
       .filter((c) => isColonyNeedy(c) && !enRoute.some((m) => m.targetColonyId === c.id && m.toBodyId === c.bodyId))
-      .sort((a, b) => a.lifeSupport - b.lifeSupport);
+      .sort((a, b) => Math.min(a.lifeSupport, a.needs?.health ?? a.lifeSupport) - Math.min(b.lifeSupport, b.needs?.health ?? b.lifeSupport));
     for (const colony of needy) {
-      const iceSource =
-        getGood(colony.goods, 'water') < 8
-          ? colonies.find(
-              (c) =>
-                c.id !== colony.id &&
-                c.bodyId === 'kryos_ii' &&
-                getGood(c.goods, 'water') + getGood(c.goods, 'water_ice') * 2 >= c.population * 1.5 + 6,
-            )
-          : undefined;
-      if (iceSource && launchColonySupplyFreighter(state, civ, iceSource, colony, hooks)) {
+      const needsWater =
+        getGood(colony.goods, 'water') + getGood(colony.goods, 'water_ice') * 2 < colony.population * 1.4 ||
+        (colony.needs?.water ?? 100) < 55;
+      const needsFood =
+        getTotalFood(colony.goods) < colony.population * 1.4 || (colony.needs?.food ?? 100) < 55;
+      const colonySource = colonies.find(
+        (c) =>
+          c.id !== colony.id &&
+          ((needsWater &&
+            (c.bodyId === 'kryos_ii' || getGood(c.goods, 'water') + getGood(c.goods, 'water_ice') * 2 >= c.population * 1.5 + 6)) ||
+            (needsFood && getTotalFood(c.goods) >= c.population * 1.5 + 4)),
+      );
+      if (colonySource && launchColonySupplyFreighter(state, civ, colonySource, colony, hooks)) {
         suppliedThisYear = true;
         continue;
       }
-      if (!suppliedThisYear && canAffordLaunch(site, 'freighter')) {
+      if (canAffordLaunch(site, 'freighter')) {
+        provisionSpaceportFromSisterSettlements(state, civ, site, colony);
         launchMission(state, civ, site, 'freighter', rng, hooks, colony);
         suppliedThisYear = true;
       }

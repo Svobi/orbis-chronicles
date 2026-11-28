@@ -232,7 +232,8 @@ export type CitizenState =
   | 'rest'
   | 'pilgrimage'
   | 'trade'
-  | 'patrol';
+  | 'patrol'
+  | 'logistics';
 
 export type BuildingType =
   | 'campfire'
@@ -520,6 +521,14 @@ export interface Citizen {
   targetTileId: number | null;
   /** For traders heading to another civilization's settlement */
   tradePartnerSettlementId?: number | null;
+  /** Active intra-civilization city-to-city logistics assignment */
+  logisticsOrder?: {
+    fromSettlementId: number;
+    toSettlementId: number;
+    good: GoodId;
+    amount: number;
+    phase: 'pickup' | 'deliver';
+  } | null;
   workTimer: number;
   needs: CitizenNeeds;
   carrying: { kind: GoodId; amount: number; sourceDeposit?: ResourceType } | null;
@@ -694,6 +703,14 @@ export interface Settlement {
   coolingActive: boolean;
   /** Recent physical barter imports/exports with other civilizations */
   tradeLog: TradeRecord[];
+  /** Recent intra-civilization logistics deliveries (last 8 entries) */
+  logisticsLog?: {
+    year: number;
+    direction: 'in' | 'out';
+    otherSettlementName: string;
+    good: GoodId;
+    amount: number;
+  }[];
   housingCapacity: number;
   happiness: number;
   happinessFactors: { label: string; delta: number }[];
@@ -913,6 +930,14 @@ export type ColonyBuildingType =
   // Phase 6D
   | 'terraform_station';
 
+export interface ColonyNeeds {
+  water: number;
+  food: number;
+  lifeSupport: number;
+  health: number;
+  morale: number;
+}
+
 export interface OffworldColony {
   id: number;
   civId: number;
@@ -928,6 +953,10 @@ export interface OffworldColony {
   /** 0..100 — drops without water, food & life-support kits */
   lifeSupport: number;
   morale: number;
+  /** Detailed 5-need telemetry for off-world colonies (0..100 each) */
+  needs?: ColonyNeeds;
+  /** True when colony_craft >= 55 and sufficient water powers dome hydroponics */
+  hydroponicsActive?: boolean;
   shortages: string[];
   chronicle: MemoryEntry[];
   /** Lifetime totals (drive epoch gates & UI) */

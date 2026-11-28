@@ -101,7 +101,17 @@ export function deserializeSaveFile(rawJson: string): { world: WorldState; deck:
     activeBodyId: renameLegacyBodyId(parsed.world.activeBodyId ?? 'home'),
     celestialBodies,
     // Phase 6A: space layer (v1 saves start without colonies & missions)
-    colonies: (parsed.world.colonies ?? []).map((c) => ({ ...c, bodyId: renameLegacyBodyId(c.bodyId) })),
+    colonies: (parsed.world.colonies ?? []).map((c) => ({
+      ...c,
+      bodyId: renameLegacyBodyId(c.bodyId),
+      needs: c.needs ?? {
+        water: c.lifeSupport,
+        food: c.lifeSupport,
+        lifeSupport: c.lifeSupport,
+        health: Math.round((c.lifeSupport + c.morale) / 2),
+        morale: c.morale,
+      },
+    })),
     missions: (parsed.world.missions ?? []).map(migrateMission),
     // Phase 6B: Xeno-Ruins (older saves get the deterministic ruins of their seed)
     xenoSites: [...savedSites, ...vaelSites].map((x) => ({
@@ -120,8 +130,16 @@ export function deserializeSaveFile(rawJson: string): { world: WorldState; deck:
     megaprojects: parsed.world.megaprojects ?? [],
     transcendence: parsed.world.transcendence ?? null,
     activeLegacy: parsed.world.activeLegacy ?? null,
-    // Multi-hex cities: older saves have no expanded district hexes
-    settlements: (parsed.world.settlements ?? []).map((s) => ({ ...s, districtTileIds: s.districtTileIds ?? [] })),
+    // Multi-hex cities: older saves have no expanded district hexes or logisticsLog
+    settlements: (parsed.world.settlements ?? []).map((s) => ({
+      ...s,
+      districtTileIds: s.districtTileIds ?? [],
+      logisticsLog: s.logisticsLog ?? [],
+    })),
+    citizens: (parsed.world.citizens ?? []).map((c) => ({
+      ...c,
+      logisticsOrder: c.logisticsOrder ?? null,
+    })),
     // Fügungen overhaul: max 3 active decrees + 5-slot draft pool
     maxDecreeSlots: MAX_ACTIVE_DECREES,
     offeredDecreeIds: parsed.world.offeredDecreeIds ?? [],
