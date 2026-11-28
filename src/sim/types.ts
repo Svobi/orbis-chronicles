@@ -2,6 +2,8 @@ import { Vec3 } from './vec3';
 
 export type PlanetType = 'earthlike' | 'archipelago' | 'desert' | 'ice' | 'volcanic';
 
+export type PlanetSize = 'small' | 'normal' | 'large';
+
 export type Biome =
   | 'deep_ocean'
   | 'ocean'
@@ -1042,6 +1044,7 @@ export type LegacyBonusId = 'legacy_mind' | 'legacy_garden' | 'legacy_symphony' 
 export interface WorldState {
   planetName: string;
   planetType: PlanetType;
+  planetSize: PlanetSize;
   seed: number;
   subdivisions: number;
   tick: number;

@@ -115,6 +115,7 @@ import {
   HistorySnapshot,
   LegacyBonusId,
   MasteryDomainId,
+  PlanetSize,
   PlanetType,
   ResourceType,
   Season,
@@ -126,7 +127,13 @@ import {
   WorldState,
 } from './types';
 import { Vec3, dot3, norm3 } from './vec3';
-import { classifyBiome, computeFertility, generatePlanetTiles } from './worldGen';
+import {
+  classifyBiome,
+  computeFertility,
+  generatePlanetTiles,
+  getPlanetSizeFrequency,
+  inferPlanetSizeFromTileCount,
+} from './worldGen';
 
 export type SoundCue =
   | 'terraform'
@@ -143,6 +150,7 @@ export interface WorldInitOptions {
   seed?: number;
   planetName?: string;
   planetType?: PlanetType;
+  planetSize?: PlanetSize;
   subdivisions?: number;
   activeLegacy?: LegacyBonusId | null;
 }
@@ -186,7 +194,8 @@ export class WorldEngine {
       seed,
       options.planetName ?? this.rng.pick(PLANET_NAMES),
       options.planetType ?? 'earthlike',
-      options.subdivisions ?? 4,
+      options.planetSize ?? (options.subdivisions !== undefined ? undefined : 'normal'),
+      options.subdivisions,
       options.activeLegacy ?? null,
     );
   }
@@ -207,7 +216,8 @@ export class WorldEngine {
       seed,
       options.planetName || this.rng.pick(PLANET_NAMES),
       options.planetType ?? 'earthlike',
-      options.subdivisions ?? 4,
+      options.planetSize ?? (options.subdivisions !== undefined ? undefined : 'normal'),
+      options.subdivisions,
       options.activeLegacy ?? null,
     );
   }
@@ -216,10 +226,19 @@ export class WorldEngine {
     seed: number,
     planetName: string,
     planetType: PlanetType,
-    subdivisions: number,
+    requestedSize: PlanetSize | undefined,
+    subdivisionsOverride: number | undefined,
     activeLegacy: LegacyBonusId | null = null,
   ): WorldState {
-    const { tiles, clouds } = generatePlanetTiles(seed, planetType, subdivisions);
+    const frequency =
+      requestedSize !== undefined
+        ? getPlanetSizeFrequency(requestedSize)
+        : subdivisionsOverride !== undefined
+          ? 1 << subdivisionsOverride
+          : getPlanetSizeFrequency('normal');
+    const { tiles, clouds } = generatePlanetTiles(seed, planetType, frequency);
+    const planetSize = requestedSize ?? inferPlanetSizeFromTileCount(tiles.length);
+    const subdivisions = subdivisionsOverride ?? Math.round(Math.log2(frequency));
     if (activeLegacy === 'legacy_garden') {
       for (const t of tiles) {
         if (!t.isWater && t.biome !== 'mountain' && t.biome !== 'snow') {
@@ -232,6 +251,7 @@ export class WorldEngine {
     const state: WorldState = {
       planetName,
       planetType,
+      planetSize,
       seed,
       subdivisions,
       tick: 0,

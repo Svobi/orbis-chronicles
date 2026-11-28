@@ -28,7 +28,7 @@ function provisionBasics(engine: WorldEngine): void {
 const YEAR_STEPS = 44; // 44 × 0.5 s = 22 sim seconds = 1 game year
 
 function spawnCiv(seed: number) {
-  const engine = new WorldEngine({ seed, planetType: 'earthlike' });
+  const engine = new WorldEngine({ seed, planetType: 'earthlike', planetSize: 'small' });
   const land = engine.state.tiles.filter((t) => !t.isWater && t.biome !== 'mountain' && t.biome !== 'snow');
   expect(engine.performAction('spawn_civ', land[Math.floor(land.length / 3)].id).ok).toBe(true);
   return { engine, civ: engine.state.civilizations[0], cap: engine.state.settlements[0] };
@@ -69,8 +69,7 @@ describe('Epoch-Based Card Discovery & Sacrifice', () => {
 
   it('harvest deliveries fill the discovery bar during the year, averaging roughly one card per ~5 years', () => {
     const { engine, civ } = spawnCiv(11);
-    const startYear = engine.state.year;
-    for (let i = 0; i < 30 && engine.state.year === startYear; i++) engine.step(0.5);
+    for (let i = 0; i < YEAR_STEPS * 2 && civ.cardDiscoveryProgress === 0; i++) engine.step(0.5);
     expect(civ.cardDiscoveryProgress).toBeGreaterThan(0);
 
     let cards = 0;

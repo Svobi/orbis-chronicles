@@ -9,7 +9,7 @@ import { dot3 } from './vec3';
 const YEAR_STEPS = 44; // 44 × 0.5 s = 22 sim seconds = 1 game year
 
 function spawnCiv(seed: number) {
-  const engine = new WorldEngine({ seed, planetType: 'earthlike' });
+  const engine = new WorldEngine({ seed, planetType: 'earthlike', planetSize: 'small' });
   const land = engine.state.tiles.filter((t) => !t.isWater && t.biome !== 'mountain' && t.biome !== 'snow');
   expect(engine.performAction('spawn_civ', land[Math.floor(land.length / 3)].id).ok).toBe(true);
   return { engine, civ: engine.state.civilizations[0], cap: engine.state.settlements[0] };

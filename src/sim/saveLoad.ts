@@ -6,6 +6,7 @@ import { MAX_ACTIVE_DECREES, MAX_OFFERED_DECREES, fillDecreeOffers } from './dec
 import { SeededRng } from './rng';
 import { CelestialBody, Civilization, ShipMission, WorldState } from './types';
 import { generateGalaxy } from './galaxy';
+import { inferPlanetSizeFromTileCount } from './worldGen';
 import { seedXenoSites } from './xeno';
 
 export const SAVE_STORAGE_KEY = 'orbis_world_save_v1';
@@ -79,6 +80,7 @@ export function deserializeSaveFile(rawJson: string): { world: WorldState; deck:
 
   const world: WorldState = {
     ...(parsed.world as Omit<WorldState, 'dirtyTiles'>),
+    planetSize: parsed.world.planetSize ?? inferPlanetSizeFromTileCount(parsed.world.tiles.length),
     dirtyTiles: new Set<number>(),
     allTilesDirty: true,
     artifacts: migratedArtifacts,

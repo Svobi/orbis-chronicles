@@ -14,15 +14,18 @@ export interface GeodesicSphere {
 }
 
 /**
- * Generates the dual of a subdivided icosahedron (a Goldberg polyhedron):
- * - subdivisions = 3 -> 642 tiles (12 pentagons, 630 hexagons)
- * - subdivisions = 4 -> 2,562 tiles (12 pentagons, 2,550 hexagons)
- * Every tile has CCW-ordered corners and neighbors, with zero pole distortion.
+ * Generates the dual of a frequency-subdivided icosahedron (a Goldberg polyhedron GP(N, 0)):
+ * - frequency = 8  (subdivisions = 3) -> 642 tiles (12 pentagons, 630 hexagons)
+ * - frequency = 16 (subdivisions = 4) -> 2,562 tiles (12 pentagons, 2,550 hexagons)
+ * - frequency = 18 -> 3,242 tiles (12 pentagons, 3,230 hexagons)
+ * - frequency = 20 -> 4,002 tiles (12 pentagons, 3,990 hexagons)
+ * Every tile has CCW-ordered corners and symmetric neighbors, with zero pole distortion.
  */
-export function buildGeodesicSphere(subdivisions = 4): GeodesicSphere {
+export function buildGeodesicSphereByFrequency(frequency: number): GeodesicSphere {
+  const n = Math.max(1, Math.floor(frequency));
   const phi = (1 + Math.sqrt(5)) / 2;
 
-  const vertices: Vec3[] = [
+  const baseVertices: Vec3[] = [
     norm3({ x: -1, y: phi, z: 0 }),
     norm3({ x: 1, y: phi, z: 0 }),
     norm3({ x: -1, y: -phi, z: 0 }),
@@ -37,7 +40,7 @@ export function buildGeodesicSphere(subdivisions = 4): GeodesicSphere {
     norm3({ x: -phi, y: 0, z: 1 }),
   ];
 
-  let faces: [number, number, number][] = [
+  const baseFaces: [number, number, number][] = [
     [0, 11, 5],
     [0, 5, 1],
     [0, 1, 7],
@@ -60,28 +63,54 @@ export function buildGeodesicSphere(subdivisions = 4): GeodesicSphere {
     [9, 8, 1],
   ];
 
-  for (let s = 0; s < subdivisions; s++) {
-    const midpointCache = new Map<string, number>();
-    const nextFaces: [number, number, number][] = [];
+  const vertices: Vec3[] = [];
+  const vertexCache = new Map<string, number>();
+  const faces: [number, number, number][] = [];
 
-    const getMidpoint = (i1: number, i2: number): number => {
-      const key = i1 < i2 ? `${i1}_${i2}` : `${i2}_${i1}`;
-      const existing = midpointCache.get(key);
-      if (existing !== undefined) return existing;
-      const mid = norm3(scale3(add3(vertices[i1], vertices[i2]), 0.5));
-      const idx = vertices.length;
-      vertices.push(mid);
-      midpointCache.set(key, idx);
-      return idx;
-    };
+  // 5-decimal quantization safely deduplicates shared edges/corners (min vertex distance at N=20 is ~0.05)
+  const quantize = (v: number): number => Math.round(v * 100_000) || 0;
+  const getOrAddVertex = (raw: Vec3): number => {
+    const unit = norm3(raw);
+    const key = `${quantize(unit.x)},${quantize(unit.y)},${quantize(unit.z)}`;
+    const existing = vertexCache.get(key);
+    if (existing !== undefined) return existing;
+    const idx = vertices.length;
+    vertices.push(unit);
+    vertexCache.set(key, idx);
+    return idx;
+  };
 
-    for (const [a, b, c] of faces) {
-      const ab = getMidpoint(a, b);
-      const bc = getMidpoint(b, c);
-      const ca = getMidpoint(c, a);
-      nextFaces.push([a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]);
+  // Seed the 12 icosahedron vertices first so pentagon IDs stay 0..11 (scattered symmetrically across the globe)
+  for (const bv of baseVertices) {
+    getOrAddVertex(bv);
+  }
+
+  for (const [ia, ib, ic] of baseFaces) {
+    const va = baseVertices[ia];
+    const vb = baseVertices[ib];
+    const vc = baseVertices[ic];
+    const grid: number[][] = Array.from({ length: n + 1 }, () => []);
+
+    for (let i = 0; i <= n; i++) {
+      for (let j = 0; j <= n - i; j++) {
+        const k = n - i - j;
+        const p = add3(add3(scale3(va, k / n), scale3(vb, j / n)), scale3(vc, i / n));
+        grid[i][j] = getOrAddVertex(p);
+      }
     }
-    faces = nextFaces;
+
+    for (let i = 0; i < n; i++) {
+      for (let j = 0; j < n - i; j++) {
+        const v00 = grid[i][j];
+        const v10 = grid[i + 1][j];
+        const v01 = grid[i][j + 1];
+        faces.push([v00, v01, v10]);
+        if (i + j + 1 < n) {
+          const v11 = grid[i + 1][j + 1];
+          faces.push([v10, v01, v11]);
+        }
+      }
+    }
   }
 
   // Compute normalized centroid for every triangle (becomes a dual cell corner)
@@ -136,5 +165,16 @@ export function buildGeodesicSphere(subdivisions = 4): GeodesicSphere {
     };
   });
 
-  return { subdivisions, cells };
+  return { subdivisions: Math.round(Math.log2(n)), cells };
+}
+
+/**
+ * Generates the dual of a recursively subdivided icosahedron (a Goldberg polyhedron):
+ * - subdivisions = 3 -> 642 tiles (12 pentagons, 630 hexagons)
+ * - subdivisions = 4 -> 2,562 tiles (12 pentagons, 2,550 hexagons)
+ * Every tile has CCW-ordered corners and neighbors, with zero pole distortion.
+ */
+export function buildGeodesicSphere(subdivisions = 4): GeodesicSphere {
+  const sphere = buildGeodesicSphereByFrequency(1 << subdivisions);
+  return { subdivisions, cells: sphere.cells };
 }

@@ -31,6 +31,7 @@ import {
   LegacyBonusId,
   OffworldColony,
   OverlayMode,
+  PlanetSize,
   PlanetType,
   SelectionTarget,
   WorldActionId,
@@ -38,6 +39,7 @@ import {
   WorldState,
 } from './sim/types';
 import { Vec3 } from './sim/vec3';
+import { PLANET_RADIUS, getPlanetRadius } from './sim/worldGen';
 import { ActionToolbar } from './ui/ActionToolbar';
 import { ArtifactDrawer } from './ui/ArtifactDrawer';
 import { CreationDrawer } from './ui/CreationDrawer';
@@ -1103,13 +1105,20 @@ export function App() {
   }, []);
 
   const handleCreateNewWorld = useCallback(
-    (opts: { planetName: string; seed: number; planetType: PlanetType; activeLegacy?: LegacyBonusId | null }) => {
+    (opts: {
+      planetName: string;
+      seed: number;
+      planetType: PlanetType;
+      planetSize?: PlanetSize;
+      activeLegacy?: LegacyBonusId | null;
+    }) => {
       const engine = engineRef.current;
       if (!engine) return;
       engine.resetWorld({
         planetName: opts.planetName,
         seed: opts.seed,
         planetType: opts.planetType,
+        planetSize: opts.planetSize ?? 'normal',
         activeLegacy: opts.activeLegacy ?? null,
       });
       deckRngRef.current = new SeededRng(engine.state.seed ^ 0x4f726269);
@@ -1130,7 +1139,10 @@ export function App() {
       if (cap) {
         const capTile = engine.state.tiles[cap.tileId];
         if (capTile) {
-          sceneRef.current?.flyTo(capTile.center, 18.5);
+          sceneRef.current?.flyTo(
+            capTile.center,
+            18.5 + (getPlanetRadius(engine.state.planetSize) - PLANET_RADIUS),
+          );
         }
       }
       showToast(true, `Der Planet ${engine.state.planetName} wurde erschaffen!`);

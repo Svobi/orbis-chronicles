@@ -37,9 +37,10 @@ export class OrbitalCamera {
   private readonly orientation = new THREE.Quaternion();
   private distance: number;
   private targetDistance: number;
-  /** Radius of the focused body (smaller on the Moon) and the matching closest zoom distance */
+  /** Radius of the focused body (smaller on the Moon, larger on Normal/Large home worlds) and zoom bounds */
   private surfaceRadius = PLANET_RADIUS;
   private minDist = MIN_DIST;
+  private maxDist = MAX_DIST;
   /** Local pitch tilt away from straight top-down (0 = pure Top-Down, up to MAX_TILT_RAD). */
   private tiltAngle = 0;
   private targetTiltAngle = 0;
@@ -102,15 +103,16 @@ export class OrbitalCamera {
     this.bindEvents();
   }
 
-  /** Adapts zoom limits to the focused body's visual scale (keeps the same closest altitude above its surface). */
-  public setBodyScale(visualScale: number): void {
-    this.surfaceRadius = PLANET_RADIUS * visualScale;
-    this.minDist = MIN_DIST - (PLANET_RADIUS - this.surfaceRadius);
-    this.targetDistance = THREE.MathUtils.clamp(this.targetDistance, this.minDist, MAX_DIST);
+  /** Adapts zoom limits to the focused body's radius & visual scale (keeps closest altitude & orbital framing consistent). */
+  public setBodyScale(visualScale: number, baseRadius = PLANET_RADIUS): void {
+    this.surfaceRadius = baseRadius * visualScale;
+    this.minDist = this.surfaceRadius + (MIN_DIST - PLANET_RADIUS);
+    this.maxDist = this.surfaceRadius + (MAX_DIST - PLANET_RADIUS) * (baseRadius / PLANET_RADIUS);
+    this.targetDistance = THREE.MathUtils.clamp(this.targetDistance, this.minDist, this.maxDist);
   }
 
   public getOrbitalFactor(): number {
-    return THREE.MathUtils.clamp((this.distance - this.minDist) / (MAX_DIST - this.minDist), 0, 1);
+    return THREE.MathUtils.clamp((this.distance - this.minDist) / (this.maxDist - this.minDist), 0, 1);
   }
 
   public getDistance(): number {
@@ -143,7 +145,7 @@ export class OrbitalCamera {
     this.computeAlignedQuat(targetDir, this.orientation);
 
     if (dist !== undefined) {
-      const clamped = THREE.MathUtils.clamp(dist, this.minDist, MAX_DIST);
+      const clamped = THREE.MathUtils.clamp(dist, this.minDist, this.maxDist);
       this.distance = clamped;
       this.targetDistance = clamped;
     }
@@ -164,7 +166,7 @@ export class OrbitalCamera {
     this.flyStartDist = this.distance;
     this.flyEndDist =
       targetDist !== undefined
-        ? THREE.MathUtils.clamp(targetDist, this.minDist, MAX_DIST)
+        ? THREE.MathUtils.clamp(targetDist, this.minDist, this.maxDist)
         : this.targetDistance;
     this.targetDistance = this.flyEndDist;
     this.flyElapsed = 0;
@@ -468,7 +470,7 @@ export class OrbitalCamera {
     e.preventDefault();
     const normalized = THREE.MathUtils.clamp(e.deltaY, -160, 160);
     const zoomStep = normalized * (0.0065 + this.getOrbitalFactor() * 0.011);
-    this.targetDistance = THREE.MathUtils.clamp(this.targetDistance + zoomStep, this.minDist, MAX_DIST);
+    this.targetDistance = THREE.MathUtils.clamp(this.targetDistance + zoomStep, this.minDist, this.maxDist);
     if (this.flyActive) {
       this.flyEndDist = this.targetDistance;
     }

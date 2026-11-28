@@ -103,7 +103,7 @@ describe('Phase 6: Celestial Body Switcher (Startplanet ↔ Mond + discoverable 
 
     expect(engine.setActiveBody('home').ok).toBe(true);
     expect(engine.getActiveTiles()).toBe(engine.state.tiles);
-    expect(engine.getActiveTiles()).toHaveLength(2562);
+    expect(engine.getActiveTiles()).toHaveLength(3242);
   });
 
   it('keeps the home planet simulation stepping while viewing the moon', () => {

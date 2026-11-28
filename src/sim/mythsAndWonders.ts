@@ -15,6 +15,7 @@ import {
   WorldWonder,
 } from './types';
 import { norm3 } from './vec3';
+import { getPlanetRadius } from './worldGen';
 
 function pushMemory(list: MemoryEntry[], entry: MemoryEntry, maxLen = 14): void {
   list.unshift(entry);
@@ -407,7 +408,7 @@ export function launchOrbitalSatellite(
     name: `${civ.name}-Orbiter ${existing + 1}`,
     pos,
     axis,
-    altitude: 12.1 + existing * 0.48,
+    altitude: getPlanetRadius(state.planetSize) + 2.1 + existing * 0.48,
     speed: rng.range(0.18, 0.3),
     color: civ.color,
   });

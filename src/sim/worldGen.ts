@@ -1,26 +1,59 @@
 import { getDepositMaxCapacity } from './data/economyCatalog';
-import { buildGeodesicSphere } from './geodesic';
+import { buildGeodesicSphereByFrequency } from './geodesic';
 import { Noise3D } from './noise3d';
 import { SeededRng } from './rng';
-import { Biome, LandmarkType, PlanetType, ResourceType, Tile, WeatherCloud } from './types';
+import { Biome, LandmarkType, PlanetSize, PlanetType, ResourceType, Tile, WeatherCloud } from './types';
 import { Vec3, cross3, dot3, norm3 } from './vec3';
 
 export const PLANET_RADIUS = 10;
 
-export function getTileSurfaceRadius(tile: Tile): number {
+/** Geodesic subdivision frequency N for GP(N, 0) (`10*N² + 2` tiles). */
+export function getPlanetSizeFrequency(size: PlanetSize = 'normal'): number {
+  switch (size) {
+    case 'small':
+      return 16;
+    case 'large':
+      return 20;
+    case 'normal':
+    default:
+      return 18;
+  }
+}
+
+/** Visual home-planet radius scaled proportionally to frequency N so every hex stays the exact same size. */
+export function getPlanetRadius(size: PlanetSize = 'normal'): number {
+  switch (size) {
+    case 'small':
+      return 10.0;
+    case 'large':
+      return 12.5;
+    case 'normal':
+    default:
+      return 11.25;
+  }
+}
+
+/** Infers PlanetSize from tile count for legacy saves created before planetSize was stored. */
+export function inferPlanetSizeFromTileCount(tileCount: number): PlanetSize {
+  if (tileCount <= 2600) return 'small';
+  if (tileCount <= 3500) return 'normal';
+  return 'large';
+}
+
+export function getTileSurfaceRadius(tile: Tile, baseRadius = PLANET_RADIUS): number {
   if (tile.isWater) {
-    return PLANET_RADIUS - 0.04;
+    return baseRadius - 0.04;
   }
   const baseLift = 0.04 + Math.max(0, tile.elevation) * 0.45;
   // Extra quadratic curve so true mountains rise sculpturally above the smooth lowlands
   const mountainLift = tile.elevation > 0.62 ? (tile.elevation - 0.62) * (tile.elevation - 0.62) * 1.5 : 0;
   const landmarkBoost = tile.landmark === 'mountain_peak' || tile.landmark === 'volcano' ? 0.38 : 0;
-  return PLANET_RADIUS + baseLift + mountainLift + landmarkBoost;
+  return baseRadius + baseLift + mountainLift + landmarkBoost;
 }
 
 /** Radius of the terrain mesh's tile-center vertex: sculpted apex spike on mountains, slight lift on hills. */
-export function getTileCenterRadius(tile: Tile): number {
-  const r = getTileSurfaceRadius(tile);
+export function getTileCenterRadius(tile: Tile, baseRadius = PLANET_RADIUS): number {
+  const r = getTileSurfaceRadius(tile, baseRadius);
   if (tile.landmark === 'mountain_peak' || tile.landmark === 'volcano') return r + 0.3;
   if (tile.biome === 'mountain' || tile.biome === 'volcanic') {
     return r + 0.22 + Math.max(0, Math.min(1, (tile.elevation - 0.62) / 0.36)) * 0.12;
@@ -33,16 +66,21 @@ export function getTileCenterRadius(tile: Tile): number {
  * Approximate radius of the seamless terrain surface at tangent distance `dist` (world units) from
  * the tile center: the fan slopes linearly from the center vertex toward the mean shared-corner height.
  */
-export function getTerrainRadiusAt(tile: Tile, tiles: readonly Tile[], dist: number): number {
-  const center = getTileCenterRadius(tile);
+export function getTerrainRadiusAt(
+  tile: Tile,
+  tiles: readonly Tile[],
+  dist: number,
+  baseRadius = PLANET_RADIUS,
+): number {
+  const center = getTileCenterRadius(tile, baseRadius);
   if (dist <= 0 || tile.neighbors.length === 0) return center;
   const c = tile.corners[0];
   const cornerDist =
-    Math.hypot(c.x - tile.center.x, c.y - tile.center.y, c.z - tile.center.z) * PLANET_RADIUS;
+    Math.hypot(c.x - tile.center.x, c.y - tile.center.y, c.z - tile.center.z) * baseRadius;
   let neighborSum = 0;
-  for (const nId of tile.neighbors) neighborSum += getTileSurfaceRadius(tiles[nId]);
+  for (const nId of tile.neighbors) neighborSum += getTileSurfaceRadius(tiles[nId], baseRadius);
   // Each corner averages this tile + 2 neighbors; each neighbor shares 2 of this tile's corners
-  const meanCorner = (getTileSurfaceRadius(tile) + (2 * neighborSum) / tile.neighbors.length) / 3;
+  const meanCorner = (getTileSurfaceRadius(tile, baseRadius) + (2 * neighborSum) / tile.neighbors.length) / 3;
   return center + (meanCorner - center) * Math.min(1, dist / cornerDist);
 }
 
@@ -93,14 +131,14 @@ interface MassifPeak {
 /** Angular width (radians) of a massif's Gaussian elevation dome (~1 ring of slopes + foothills). */
 const MASSIF_SIGMA = 0.13;
 
-/** Picks 2-3 well-separated, deterministic mountain massifs (1-2 apex peaks each) on land, away from poles. */
-function pickMassifPeaks(centers: Vec3[], elevations: number[], rng: SeededRng): MassifPeak[] {
+/** Picks 2-4 well-separated, deterministic mountain massifs (1-2 apex peaks each) on land, away from poles. */
+function pickMassifPeaks(centers: Vec3[], elevations: number[], rng: SeededRng, frequency: number): MassifPeak[] {
   const pools = [
     centers.map((_, i) => i).filter((i) => elevations[i] > 0.1 && Math.abs(centers[i].y) < 0.62),
     centers.map((_, i) => i).filter((i) => elevations[i] > -0.05 && Math.abs(centers[i].y) < 0.75),
     centers.map((_, i) => i).filter((i) => Math.abs(centers[i].y) < 0.75),
   ];
-  const count = rng.int(2, 3);
+  const count = frequency >= 20 ? rng.int(3, 4) : rng.int(2, 3);
   const chosen: Vec3[] = [];
   for (const pool of pools) {
     for (let attempt = 0; attempt < 80 && chosen.length < count && pool.length > 0; attempt++) {
@@ -128,9 +166,9 @@ function pickMassifPeaks(centers: Vec3[], elevations: number[], rng: SeededRng):
 export function generatePlanetTiles(
   seed: number,
   planetType: PlanetType,
-  subdivisions = 4,
+  frequency = 18,
 ): { tiles: Tile[]; clouds: WeatherCloud[] } {
-  const sphere = buildGeodesicSphere(subdivisions);
+  const sphere = buildGeodesicSphereByFrequency(frequency);
   const elevNoise = new Noise3D(seed);
   const detailNoise = new Noise3D(seed ^ 0x51f15e);
   const moistNoise = new Noise3D(seed ^ 0xa2b3c4);
@@ -153,9 +191,9 @@ export function generatePlanetTiles(
     return Math.max(-0.95, Math.min(0.95, continent * 0.85 + ridge + params.seaBias));
   });
 
-  // Sculpt 2-3 iconic mountain massifs: Gaussian domes with 1-2 apex peaks each (geological ore hotspots)
+  // Sculpt 2-4 iconic mountain massifs: Gaussian domes with 1-2 apex peaks each (geological ore hotspots)
   const centers = sphere.cells.map((cell) => cell.center);
-  const peaks = pickMassifPeaks(centers, elevations, new SeededRng(seed ^ 0x6a551f));
+  const peaks = pickMassifPeaks(centers, elevations, new SeededRng(seed ^ 0x6a551f), frequency);
   const massifStrength = new Float32Array(centers.length);
   const apexIds = new Set<number>();
   for (const peak of peaks) {
@@ -424,9 +462,10 @@ export function generatePlanetTiles(
     }
   }
 
-  // Generate dynamic orbiting weather clouds
+  // Generate dynamic orbiting weather clouds (scaled proportionally with globe surface area)
   const clouds: WeatherCloud[] = [];
-  const cloudCount = planetType === 'desert' ? 9 : 16;
+  const baseClouds = planetType === 'desert' ? 9 : 16;
+  const cloudCount = Math.max(baseClouds, Math.round(baseClouds * (frequency / 16)));
   for (let i = 0; i < cloudCount; i++) {
     const pos = norm3({
       x: rng.range(-1, 1),

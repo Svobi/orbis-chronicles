@@ -6,6 +6,7 @@ import {
   EverydayItemId,
   LandmarkType,
   PickupItemId,
+  PlanetSize,
   PlanetType,
   ResourceType,
   Season,
@@ -481,6 +482,50 @@ export const PLANET_TYPES: {
   { id: 'desert', label: 'Wüstenwelt', desc: 'Trockene Dünen, wertvolle Oasen & harte Sonne', icon: '🏜️' },
   { id: 'ice', label: 'Eiswelt', desc: 'Kühle Tundra, schneebedeckte Höhen & fruchtbarer Äquator', icon: '❄️' },
   { id: 'volcanic', label: 'Vulkan-Urwelt', desc: 'Raues Basaltland, reiche Erze & fruchtbare Ascheböden', icon: '🌋' },
+];
+
+export interface PlanetSizeMeta {
+  id: PlanetSize;
+  label: string;
+  icon: string;
+  frequency: number;
+  tileCount: number;
+  radius: number;
+  areaBadge: string;
+  desc: string;
+}
+
+export const PLANET_SIZES: PlanetSizeMeta[] = [
+  {
+    id: 'small',
+    label: 'Klein',
+    icon: '🪨',
+    frequency: 16,
+    tileCount: 2562,
+    radius: 10.0,
+    areaBadge: 'Basis',
+    desc: 'Kompakt & schnell',
+  },
+  {
+    id: 'normal',
+    label: 'Normal',
+    icon: '🌍',
+    frequency: 18,
+    tileCount: 3242,
+    radius: 11.25,
+    areaBadge: '+26 %',
+    desc: 'Ausgewogen (Standard)',
+  },
+  {
+    id: 'large',
+    label: 'Groß',
+    icon: '🪐',
+    frequency: 20,
+    tileCount: 4002,
+    radius: 12.5,
+    areaBadge: '+56 %',
+    desc: 'Weite Kontinente',
+  },
 ];
 
 export const BIOME_LABELS: Record<Biome, string> = {

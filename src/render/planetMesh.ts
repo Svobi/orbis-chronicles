@@ -4,10 +4,9 @@ import { WorldEngine } from '../sim/engine';
 import { Biome, OverlayMode, ResourceType, Tile, WorldActionId } from '../sim/types';
 import { buildGeodesicSphere } from '../sim/geodesic';
 import { Vec3, norm3 } from '../sim/vec3';
-import { PLANET_RADIUS, getTileCenterRadius, getTileSurfaceRadius } from '../sim/worldGen';
+import { PLANET_RADIUS, getPlanetRadius, getTileCenterRadius, getTileSurfaceRadius } from '../sim/worldGen';
 
 const OCEAN_RADIUS = PLANET_RADIUS - 0.015;
-const CLOUD_ALTITUDE = PLANET_RADIUS + 1.15;
 const UP_Y = new THREE.Vector3(0, 1, 0);
 
 const BIOME_COLORS: Record<Biome, number> = {
@@ -382,17 +381,28 @@ export class PlanetMeshController {
     this.rebuild();
   }
 
+  private getActiveBaseRadius(): number {
+    return this.engine.state.activeBodyId === 'home'
+      ? getPlanetRadius(this.engine.state.planetSize)
+      : PLANET_RADIUS;
+  }
+
   /**
    * Shows ocean / atmosphere / clouds only where the active body has them, swaps the orbiting
-   * 6-Eck-Moon for the distant Homeworld-in-the-sky while away from home, and scales the surface.
+   * 6-Eck-Moon for the distant Homeworld-in-the-sky while away from home, and scales the surface & shells.
    */
   private applyActiveBodyLayers(): void {
     const body = this.engine.getActiveBody();
     const isHome = body.id === 'home';
+    const baseRadius = isHome ? getPlanetRadius(this.engine.state.planetSize) : PLANET_RADIUS;
+    const layerScale = (baseRadius / PLANET_RADIUS) * body.visualScale;
     this.builtBodyId = body.id;
     this.oceanMesh.visible = body.hasOcean;
+    this.oceanMesh.scale.setScalar(layerScale);
     this.atmosphereOuter.visible = body.hasAtmosphere && this.showAtmosphereSetting;
+    this.atmosphereOuter.scale.setScalar(layerScale);
     this.atmosphereInner.visible = body.hasAtmosphere && this.showAtmosphereSetting;
+    this.atmosphereInner.scale.setScalar(layerScale);
     this.cloudsGroup.visible = body.hasClouds && this.showCloudsSetting;
     this.moonMesh.visible = isHome;
     if (!isHome && !this.homeworldSkyMesh.visible) this.paintHomeworldSky();
@@ -573,7 +583,7 @@ export class PlanetMeshController {
       return;
     }
     const n = norm3(unitPos);
-    const radius = getTileSurfaceRadius(tile) + 0.04;
+    const radius = getTileSurfaceRadius(tile, this.getActiveBaseRadius()) + 0.04;
     this.citizenRing.position.set(n.x * radius, n.y * radius, n.z * radius);
     alignNormalQuaternion(n, this.tmpQuat);
     this.citizenRing.quaternion.copy(this.tmpQuat);
@@ -638,6 +648,9 @@ export class PlanetMeshController {
 
     // Update drifting 3D weather clouds
     const cloudFade = THREE.MathUtils.smoothstep(orbitalFactor, 0.06, 0.34);
+    const homeRadius = getPlanetRadius(state.planetSize);
+    const cloudBaseRadius =
+      state.activeBodyId === 'home' ? homeRadius : PLANET_RADIUS * this.engine.getActiveBody().visualScale;
     const clouds = state.clouds;
     if (clouds.length !== this.cloudRigs.length) {
       this.rebuildClouds();
@@ -646,7 +659,7 @@ export class PlanetMeshController {
       const cloud = clouds[i];
       const rig = this.cloudRigs[i];
       const bob = Math.sin(elapsedTime * 0.7 + cloud.id) * 0.04;
-      const alt = CLOUD_ALTITUDE + bob;
+      const alt = cloudBaseRadius + 1.15 + bob;
       rig.group.position.set(cloud.pos.x * alt, cloud.pos.y * alt, cloud.pos.z * alt);
       alignNormalQuaternion(cloud.pos, this.tmpQuat);
       rig.group.quaternion.copy(this.tmpQuat);
@@ -660,7 +673,7 @@ export class PlanetMeshController {
     this.starfield.rotation.y = elapsedTime * 0.004;
 
     const moonAngle = elapsedTime * 0.045 + 0.8;
-    const moonDist = 23.5;
+    const moonDist = homeRadius + 13.5;
     this.moonMesh.position.set(
       Math.cos(moonAngle) * moonDist,
       Math.sin(moonAngle * 0.7) * 5.2,
@@ -822,9 +835,10 @@ export class PlanetMeshController {
     civColorMap: Map<number, THREE.Color>,
   ): void {
     const id = tile.id;
-    const surfaceR = getTileSurfaceRadius(tile);
-    const centerR = getTileCenterRadius(tile);
-    this.tileRadius[id] = Number.isFinite(surfaceR) ? surfaceR : PLANET_RADIUS;
+    const baseRadius = this.getActiveBaseRadius();
+    const surfaceR = getTileSurfaceRadius(tile, baseRadius);
+    const centerR = getTileCenterRadius(tile, baseRadius);
+    this.tileRadius[id] = Number.isFinite(surfaceR) ? surfaceR : baseRadius;
     this.tileCenterRadius[id] = Number.isFinite(centerR) ? centerR : this.tileRadius[id];
 
     this.computeTileColor(tile, settlementHappinessByTile, civColorMap, this.tmpColor);
@@ -956,7 +970,7 @@ export class PlanetMeshController {
   private writeVertex(vIdx: number, pos: THREE.Vector3, normal: THREE.Vector3, color: THREE.Color): number {
     const o = vIdx * 3;
     if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y) || !Number.isFinite(pos.z)) {
-      pos.set(0, PLANET_RADIUS, 0);
+      pos.set(0, this.getActiveBaseRadius(), 0);
     }
     pos.toArray(this.positions, o);
     this.tmpVecD.copy(pos);

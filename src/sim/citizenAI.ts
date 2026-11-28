@@ -41,6 +41,7 @@ import {
   WorldState,
 } from './types';
 import { angleBetween3, distSq3, stepOnSphere } from './vec3';
+import { PLANET_RADIUS, getPlanetRadius } from './worldGen';
 
 export const YEAR_SECONDS_FOR_AGING = 22;
 
@@ -340,7 +341,8 @@ export function stepCitizensAndSettlements(
     // Movement toward targetTileId
     if (citizen.targetTileId !== null) {
       const targetTile = state.tiles[citizen.targetTileId];
-      const baseSpeed = 0.044;
+      // Scale angular speed inversely with planet radius so hex-to-hex walk speed stays identical across all sizes
+      const baseSpeed = 0.044 * (PLANET_RADIUS / getPlanetRadius(state.planetSize));
       const speedMult =
         (hasDonkey ? 1.25 : 1) *
         (hasCart ? 1.18 : 1) *

@@ -8,7 +8,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { WorldEngine } from '../sim/engine';
 import { CelestialBodyId, OverlayMode, SelectionTarget, WorldActionId } from '../sim/types';
 import { Vec3, angleBetween3, norm3 } from '../sim/vec3';
-import { PLANET_RADIUS } from '../sim/worldGen';
+import { PLANET_RADIUS, getPlanetRadius } from '../sim/worldGen';
 import { DioramaRenderer } from './dioramaRenderer';
 import { GalaxyMapController } from './galaxyMap';
 import { OrbitalCamera } from './orbitalCamera';
@@ -87,6 +87,7 @@ export class SceneController {
   private readonly orbitalCamera: OrbitalCamera;
   private readonly planetMesh: PlanetMeshController;
   private readonly diorama: DioramaRenderer;
+  private readonly sunLight: THREE.DirectionalLight;
   private readonly fillLight: THREE.DirectionalLight;
 
   private readonly raycaster = new THREE.Raycaster();
@@ -168,11 +169,12 @@ export class SceneController {
     sunLight.shadow.camera.top = 13;
     sunLight.shadow.camera.bottom = -13;
     sunLight.shadow.camera.near = 6;
-    sunLight.shadow.camera.far = 52;
+    sunLight.shadow.camera.far = 56;
     sunLight.shadow.normalBias = 0.032;
     sunLight.shadow.bias = -0.0002;
     sunLight.shadow.radius = 2.4;
     sunLight.shadow.intensity = 0.52;
+    this.sunLight = sunLight;
     this.scene.add(sunLight);
 
     // Cool cosmic rim backlight opposite the sun for crisp orbital silhouette separation
@@ -219,6 +221,8 @@ export class SceneController {
     this.galaxyMap = new GalaxyMapController(this.engine, this.renderer.domElement, {
       onSelectSystemFromGalaxyMap: (systemId) => this.callbacks.onSelectSystemFromGalaxyMap?.(systemId),
     });
+
+    this.syncBodyScale();
 
     // Smoothly welcome the player onto the starting civilization's capital settlement!
     this.focusInitialCapital(true);
@@ -319,6 +323,20 @@ export class SceneController {
     this.orbitalCamera.flyTo(unitPos, targetDistance);
   }
 
+  private syncBodyScale(): void {
+    const body = this.engine.getActiveBody();
+    const baseRadius = body.id === 'home' ? getPlanetRadius(this.engine.state.planetSize) : PLANET_RADIUS;
+    const effectiveRadius = baseRadius * body.visualScale;
+    this.pickSphere.radius = effectiveRadius + 0.1;
+    this.orbitalCamera.setBodyScale(body.visualScale, baseRadius);
+    const shadowExtent = effectiveRadius + 3.5;
+    this.sunLight.shadow.camera.left = -shadowExtent;
+    this.sunLight.shadow.camera.right = shadowExtent;
+    this.sunLight.shadow.camera.top = shadowExtent;
+    this.sunLight.shadow.camera.bottom = -shadowExtent;
+    this.sunLight.shadow.camera.updateProjectionMatrix();
+  }
+
   /**
    * Switches the viewport to the engine's active celestial body (call after engine.setActiveBody):
    * clears follow & selection visuals, rebuilds terrain + props, and frames the newly focused body.
@@ -331,9 +349,8 @@ export class SceneController {
     this.diorama.setSelectedCitizenId(null);
     this.diorama.rebuildStaticProps();
     this.syncSelectionVisuals();
+    this.syncBodyScale();
     const body = this.engine.getActiveBody();
-    this.pickSphere.radius = PICK_SPHERE_RADIUS * body.visualScale;
-    this.orbitalCamera.setBodyScale(body.visualScale);
     if (body.id === 'home') {
       this.focusInitialCapital(true);
     } else {
@@ -358,8 +375,7 @@ export class SceneController {
     this.planetMesh.rebuild();
     this.diorama.setSelectedCitizenId(null);
     this.diorama.rebuildStaticProps();
-    this.pickSphere.radius = PICK_SPHERE_RADIUS * this.engine.getActiveBody().visualScale;
-    this.orbitalCamera.setBodyScale(this.engine.getActiveBody().visualScale);
+    this.syncBodyScale();
     this.focusInitialCapital(true);
   }
 
@@ -401,7 +417,9 @@ export class SceneController {
       this.engine.state.tiles.find((t) => !t.isWater && t.biome === 'grassland') ??
       this.engine.state.tiles.find((t) => !t.isWater);
     const focusPos: Vec3 = scenicLand ? scenicLand.center : { x: 0, y: 0.25, z: 1 };
-    const targetDist = capTile ? 18.5 : 24.5;
+    const homeRadius = getPlanetRadius(this.engine.state.planetSize);
+    const altOffset = homeRadius - PLANET_RADIUS;
+    const targetDist = (capTile ? 18.5 : 24.5) + altOffset;
 
     if (animateIn) {
       const offsetPos = norm3({
@@ -409,7 +427,7 @@ export class SceneController {
         y: focusPos.y + 0.14,
         z: focusPos.z + 0.18,
       });
-      this.orbitalCamera.snapTo(offsetPos, Math.min(30, targetDist + 5));
+      this.orbitalCamera.snapTo(offsetPos, targetDist + 5);
       this.orbitalCamera.flyTo(focusPos, targetDist, 1.05);
     } else {
       this.orbitalCamera.snapTo(focusPos, targetDist);

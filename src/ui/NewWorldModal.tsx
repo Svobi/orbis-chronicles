@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Dices, Globe, Lock, Sparkles, X } from 'lucide-react';
-import { PLANET_TYPES } from '../sim/data/catalog';
+import { PLANET_SIZES, PLANET_TYPES } from '../sim/data/catalog';
 import { LEGACY_BONUS_CATALOG, getUnlockedLegacies } from '../sim/megaprojects';
 import { PLANET_NAMES } from '../sim/names';
-import { LegacyBonusId, PlanetType } from '../sim/types';
+import { LegacyBonusId, PlanetSize, PlanetType } from '../sim/types';
 
 export interface NewWorldModalProps {
   open: boolean;
@@ -12,6 +12,7 @@ export interface NewWorldModalProps {
     planetName: string;
     seed: number;
     planetType: PlanetType;
+    planetSize: PlanetSize;
     activeLegacy: LegacyBonusId | null;
   }) => void;
 }
@@ -28,6 +29,7 @@ export function NewWorldModal({ open, onClose, onCreate }: NewWorldModalProps) {
   const [planetName, setPlanetName] = useState<string>(() => randomPlanetName());
   const [seedText, setSeedText] = useState<string>(() => String(randomSeed()));
   const [planetType, setPlanetType] = useState<PlanetType>('earthlike');
+  const [planetSize, setPlanetSize] = useState<PlanetSize>('normal');
   const [activeLegacy, setActiveLegacy] = useState<LegacyBonusId | null>(null);
   const [unlockedLegacies, setUnlockedLegacies] = useState<LegacyBonusId[]>(() => getUnlockedLegacies());
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -46,7 +48,7 @@ export function NewWorldModal({ open, onClose, onCreate }: NewWorldModalProps) {
     const parsed = Number.parseInt(seedText.replace(/[^0-9]/g, ''), 10);
     const seed = Number.isFinite(parsed) && parsed > 0 ? parsed : randomSeed();
     const finalName = planetName.trim() || randomPlanetName();
-    onCreate({ planetName: finalName, seed, planetType, activeLegacy });
+    onCreate({ planetName: finalName, seed, planetType, planetSize, activeLegacy });
     // Prepare fresh defaults for next time
     setPlanetName(randomPlanetName());
     setSeedText(String(randomSeed()));
@@ -158,6 +160,55 @@ export function NewWorldModal({ open, onClose, onCreate }: NewWorldModalProps) {
                   <Dices className="h-4 w-4" />
                 </button>
               </div>
+            </div>
+          </div>
+
+          {/* 3 Planet Sizes */}
+          <div className="space-y-2.5">
+            <span className="font-display block text-xs font-semibold text-[#93a4b8]">
+              Weltgröße
+            </span>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              {PLANET_SIZES.map((ps) => {
+                const selected = planetSize === ps.id;
+                return (
+                  <button
+                    key={ps.id}
+                    type="button"
+                    onClick={() => setPlanetSize(ps.id)}
+                    className={`obs-card flex flex-col gap-1.5 rounded-xl p-3 text-left transition cursor-pointer ${
+                      selected
+                        ? 'border-[#67d4f1] bg-[#67d4f1]/12 ring-1 ring-[#67d4f1]/35'
+                        : 'hover:border-[#67d4f1]/45'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 font-display text-sm font-semibold text-[#eef4fa]">
+                        <span className="text-base leading-none">{ps.icon}</span>
+                        <span>{ps.label}</span>
+                      </span>
+                      {selected ? (
+                        <Check className="h-4 w-4 shrink-0 text-[#67d4f1]" />
+                      ) : (
+                        <span className="font-display text-xs tabular-nums text-[#93a4b8]">
+                          {ps.areaBadge}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="font-display text-xs font-medium tabular-nums text-[#eef4fa]">
+                        {ps.tileCount.toLocaleString('de-DE')} 6-Ecke
+                      </span>
+                      {selected && (
+                        <span className="font-display text-xs tabular-nums text-[#67d4f1]">
+                          {ps.areaBadge}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs leading-snug text-[#93a4b8]">{ps.desc}</p>
+                  </button>
+                );
+              })}
             </div>
           </div>
 

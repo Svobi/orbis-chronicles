@@ -15,7 +15,7 @@ import {
   Tile,
 } from '../sim/types';
 import { Vec3, norm3 } from '../sim/vec3';
-import { getTerrainRadiusAt, getTileSurfaceRadius } from '../sim/worldGen';
+import { PLANET_RADIUS, getPlanetRadius, getTerrainRadiusAt, getTileSurfaceRadius } from '../sim/worldGen';
 import {
   buildApiaryGeometry,
   buildAxeToolGeometry,
@@ -51,41 +51,41 @@ import {
 const UP_Y = new THREE.Vector3(0, 1, 0);
 const X_AXIS = new THREE.Vector3(1, 0, 0);
 
-// Generous instanced capacities for silky 60 FPS Mini-Diorama rendering
-const MAX_CITIZENS = 650;
+// Generous instanced capacities for silky 60 FPS Mini-Diorama rendering (headroom for 4,002-tile Large worlds)
+const MAX_CITIZENS = 900;
 /** Overall size of citizen figures incl. their gear, halo, crown & companions (0.6 = 40 % smaller) */
 const CITIZEN_FIGURE_SCALE = 0.6;
-const MAX_DONKEYS = 350;
-const MAX_HALOS = 240;
-const MAX_HERO_CROWNS = 64;
-const MAX_ALIEN_ANTENNAS = 320;
-const MAX_TREES = 3600;
-const MAX_BUSHES = 1800;
-const MAX_BERRIES = 5400;
-const MAX_STONES = 1600;
-const MAX_MINERALS = 2600;
-const MAX_FRESHWATER = 800;
-const MAX_PLANT_TUFTS = 1800;
-const MAX_SALT_PANS = 900;
-const MAX_CLAY_MOUNDS = 900;
-const MAX_QUARTZ = 1200;
-const MAX_OIL_POOLS = 800;
-const MAX_HERD_ANIMALS = 2400;
-const MAX_BEEHIVES = 600;
-const MAX_FISH = 1200;
-const MAX_HUTS = 650;
-const MAX_FARMS = 300;
-const MAX_CAMPFIRES = 120;
-const MAX_SPECIAL_BUILDINGS = 320;
-const MAX_FACTORY_SMOKE = 480;
+const MAX_DONKEYS = 480;
+const MAX_HALOS = 320;
+const MAX_HERO_CROWNS = 96;
+const MAX_ALIEN_ANTENNAS = 450;
+const MAX_TREES = 5600;
+const MAX_BUSHES = 2800;
+const MAX_BERRIES = 8400;
+const MAX_STONES = 2600;
+const MAX_MINERALS = 4200;
+const MAX_FRESHWATER = 1200;
+const MAX_PLANT_TUFTS = 2800;
+const MAX_SALT_PANS = 1400;
+const MAX_CLAY_MOUNDS = 1400;
+const MAX_QUARTZ = 1800;
+const MAX_OIL_POOLS = 1200;
+const MAX_HERD_ANIMALS = 3800;
+const MAX_BEEHIVES = 950;
+const MAX_FISH = 1900;
+const MAX_HUTS = 1000;
+const MAX_FARMS = 480;
+const MAX_CAMPFIRES = 180;
+const MAX_SPECIAL_BUILDINGS = 500;
+const MAX_FACTORY_SMOKE = 750;
 const MAX_WONDERS = 32;
-const MAX_MONUMENTS = 120;
+const MAX_MONUMENTS = 180;
 const MAX_SATELLITES = 64;
-const MAX_LANDMARKS = 120;
+const MAX_LANDMARKS = 180;
 const MAX_SHIP_SMOKE = 120;
-const MAX_STARMETAL_SHARDS = 320;
-const MAX_EFFECT_RINGS = 160;
-const MAX_EFFECT_SPARKLES = 480;
+const MAX_STARMETAL_SHARDS = 480;
+const MAX_EFFECT_RINGS = 240;
+const MAX_EFFECT_SPARKLES = 720;
 const MAX_HELIUM3_CRYSTALS = 600;
 const MAX_TITANIUM_OUTCROPS = 600;
 // Phase 6A: lunar colony structures, decorative lunar astronauts & in-flight rockets
@@ -96,7 +96,7 @@ const MAX_XENO_CRYSTALS = 16;
 const MAX_LUNAR_ASTRONAUTS = 144;
 const MAX_ROCKETS = 16;
 const ROCKET_MAX_ALTITUDE = 9;
-const MAX_FIRE_SPARKS = 420;
+const MAX_FIRE_SPARKS = 640;
 
 function hash2(a: number, b: number): number {
   const s = Math.sin(a * 127.1 + b * 311.7) * 43758.5453123;
@@ -2714,6 +2714,14 @@ export class DioramaRenderer {
     }
   }
 
+  private getHomeRadius(): number {
+    return getPlanetRadius(this.engine.state.planetSize);
+  }
+
+  private getActiveBaseRadius(): number {
+    return this.engine.state.activeBodyId === 'home' ? this.getHomeRadius() : PLANET_RADIUS;
+  }
+
   private placeOnTile(
     tile: Tile,
     offsetU: number,
@@ -2727,7 +2735,12 @@ export class DioramaRenderer {
     this.buildTangentBasis(tile.center);
     // Seat props flush on the seamless terrain (sculpted mountain cones slope from apex to shared corners)
     const r =
-      getTerrainRadiusAt(tile, this.engine.getActiveTiles(), Math.hypot(offsetU, offsetV)) + radialLift;
+      getTerrainRadiusAt(
+        tile,
+        this.engine.getActiveTiles(),
+        Math.hypot(offsetU, offsetV),
+        this.getActiveBaseRadius(),
+      ) + radialLift;
 
     this.tmpVecB
       .set(tile.center.x, tile.center.y, tile.center.z)
@@ -2794,7 +2807,7 @@ export class DioramaRenderer {
       if (tile.isWater) {
         if (tile.resource === 'fish' && tile.resourceAmount > 0 && fishIdx < MAX_FISH) {
           this.buildTangentBasis(tile.center);
-          const surfaceR = getTileSurfaceRadius(tile) + 0.032;
+          const surfaceR = getTileSurfaceRadius(tile, this.getHomeRadius()) + 0.032;
           const centerVec = new THREE.Vector3(tile.center.x, tile.center.y, tile.center.z);
           const uVec = this.tmpTangentU.clone();
           const vVec = this.tmpTangentV.clone();
@@ -4020,10 +4033,11 @@ export class DioramaRenderer {
     let donkeyIdx = 0;
     let handcartIdx = 0;
 
+    const homeR = this.getHomeRadius();
     for (let i = 0; i < count; i++) {
       const c = citizens[i];
       const tile = state.tiles[c.tileId];
-      const baseRadius = tile ? getTileSurfaceRadius(tile) : 10.08;
+      const baseRadius = tile ? getTileSurfaceRadius(tile, homeR) : homeR + 0.08;
       const civ = civById.get(c.civId);
       const settlement = settlementById.get(c.settlementId);
       const civEpoch = civ?.epoch ?? 1;
@@ -4507,6 +4521,7 @@ export class DioramaRenderer {
 
   private updateEffects(elapsedTime: number): void {
     const effects = this.engine.state.effects;
+    const homeR = this.getHomeRadius();
     let ringIdx = 0;
     let sparkleIdx = 0;
 
@@ -4517,7 +4532,7 @@ export class DioramaRenderer {
       const fade = 1 - t;
 
       const tile = this.engine.findNearestTile(eff.pos);
-      const baseR = getTileSurfaceRadius(tile) + 0.08;
+      const baseR = getTileSurfaceRadius(tile, homeR) + 0.08;
       const n = norm3(eff.pos);
       this.tmpVecA.set(n.x, n.y, n.z);
       this.alignUpToNormal(this.tmpVecA, this.tmpQuatA);
@@ -4620,7 +4635,7 @@ export class DioramaRenderer {
     for (const pickup of this.engine.state.pickups) {
       const tile = this.engine.state.tiles[pickup.tileId];
       if (!tile) continue;
-      const baseR = getTileSurfaceRadius(tile) + 0.06;
+      const baseR = getTileSurfaceRadius(tile, homeR) + 0.06;
       const n = tile.center;
       this.tmpVecA.set(n.x, n.y, n.z);
       this.alignUpToNormal(this.tmpVecA, this.tmpQuatA);
@@ -4668,7 +4683,7 @@ export class DioramaRenderer {
       this.tmpColor.set(artColorHex);
 
       if (art.holderKind === 'dropped') {
-        const baseR = getTileSurfaceRadius(tile) + 0.065;
+        const baseR = getTileSurfaceRadius(tile, homeR) + 0.065;
         if (ringIdx < MAX_EFFECT_RINGS) {
           const pulse = 0.88 + Math.sin(elapsedTime * 3.8 + phase) * 0.22;
           this.dummy.position.set(n.x * baseR, n.y * baseR, n.z * baseR);
@@ -4696,7 +4711,7 @@ export class DioramaRenderer {
         }
       } else if (art.holderKind === 'citizen') {
         const bob = Math.sin(elapsedTime * 3.6 + phase) * 0.045;
-        const auraR = getTileSurfaceRadius(tile) + 0.34 + bob;
+        const auraR = getTileSurfaceRadius(tile, homeR) + 0.34 + bob;
 
         if (ringIdx < MAX_EFFECT_RINGS) {
           const auraPulse = 0.38 + Math.sin(elapsedTime * 4.4 + phase) * 0.07;
@@ -4722,7 +4737,7 @@ export class DioramaRenderer {
           sparkleIdx++;
         }
       } else if (art.holderKind === 'settlement') {
-        const baseR = getTileSurfaceRadius(tile) + 0.07;
+        const baseR = getTileSurfaceRadius(tile, homeR) + 0.07;
         if (ringIdx < MAX_EFFECT_RINGS) {
           const pulse = 0.94 + Math.sin(elapsedTime * 2.6 + phase) * 0.14;
           this.dummy.position.set(n.x * baseR, n.y * baseR, n.z * baseR);
@@ -4736,7 +4751,7 @@ export class DioramaRenderer {
 
         if (sparkleIdx < MAX_EFFECT_SPARKLES) {
           const bob = Math.sin(elapsedTime * 2.5 + phase) * 0.05;
-          const gemR = getTileSurfaceRadius(tile) + 0.44 + bob;
+          const gemR = getTileSurfaceRadius(tile, homeR) + 0.44 + bob;
           this.tmpQuatB.setFromAxisAngle(UP_Y, elapsedTime * 1.4 + phase);
           this.tmpQuatA.multiply(this.tmpQuatB);
           this.dummy.position.set(n.x * gemR, n.y * gemR, n.z * gemR);
@@ -4759,7 +4774,7 @@ export class DioramaRenderer {
       const tile = this.engine.state.tiles[cap.tileId];
       if (!tile) continue;
       const n = tile.center;
-      const beaconR = getTileSurfaceRadius(tile) + 0.62 + Math.sin(elapsedTime * 3.1 + civ.id) * 0.06;
+      const beaconR = getTileSurfaceRadius(tile, homeR) + 0.62 + Math.sin(elapsedTime * 3.1 + civ.id) * 0.06;
       this.tmpVecA.set(n.x, n.y, n.z);
       this.alignUpToNormal(this.tmpVecA, this.tmpQuatA);
       this.tmpQuatB.setFromAxisAngle(UP_Y, elapsedTime * 1.8 + civ.id);
