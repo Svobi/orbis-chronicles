@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.vite/
+*.local
+*.tsbuildinfo
+.DS_Store
+.agents/
+skills-lock.json

@@ -1,0 +1,278 @@
+import { Compass, Rocket } from 'lucide-react';
+import { COLONY_BUILDING_META, COLONY_TIER_META } from '../sim/colonies';
+import { GOOD_BY_ID } from '../sim/data/economyCatalog';
+import { MISSION_KIND_META, getMissionProgress, getYearFraction } from '../sim/missions';
+import { GoodId, GoodsStock, OffworldColony, ShipMission, WorldState } from '../sim/types';
+import { ObservatoryDrawer } from './ObservatoryDrawer';
+
+export interface MissionDrawerProps {
+  world: WorldState;
+  onClose: () => void;
+  /** Switches the viewport to the colony's body and flies the camera to its tile. */
+  onFlyToColony: (colony: OffworldColony) => void;
+}
+
+function bodyName(world: WorldState, bodyId: string): string {
+  if (bodyId === 'home') return world.planetName;
+  return world.celestialBodies.find((b) => b.id === bodyId)?.name ?? bodyId;
+}
+
+function CargoList({ cargo }: { cargo: GoodsStock }) {
+  const entries = Object.entries(cargo).filter(([, v]) => (v ?? 0) > 0);
+  if (entries.length === 0) return <span className="text-[#93a4b8]">keine Fracht</span>;
+  return (
+    <span className="flex flex-wrap gap-1.5">
+      {entries.map(([id, v]) => {
+        const meta = GOOD_BY_ID.get(id as GoodId);
+        return (
+          <span
+            key={id}
+            title={meta?.label ?? id}
+            className="font-display rounded-md border border-[#2a384a] bg-[#121821] px-2 py-0.5 text-xs tabular-nums text-[#eef4fa]"
+          >
+            {meta?.icon ?? '📦'} {Math.round(v ?? 0)}
+          </span>
+        );
+      })}
+    </span>
+  );
+}
+
+function MissionRow({ world, mission }: { world: WorldState; mission: ShipMission }) {
+  const civ = world.civilizations.find((c) => c.id === mission.civId);
+  const meta = MISSION_KIND_META[mission.kind];
+  const progress = getMissionProgress(world, mission);
+  const etaYears = Math.max(0, mission.arrivalYear - getYearFraction(world));
+  const statusBadge =
+    mission.status === 'en_route'
+      ? { label: 'Im Flug', cls: 'border-[#67d4f1]/50 bg-[#67d4f1]/15 text-[#67d4f1]' }
+      : mission.status === 'arrived'
+        ? { label: 'Angekommen', cls: 'border-[#34d399]/50 bg-[#34d399]/15 text-[#34d399]' }
+        : { label: '💥 Fehlstart', cls: 'border-[#f87171]/55 bg-[#f87171]/15 text-[#f87171]' };
+
+  return (
+    <li className="obs-card rounded-xl p-3.5">
+      <div className="flex items-start justify-between gap-2.5">
+        <div className="min-w-0">
+          <div className="font-display flex items-center gap-1.5 text-sm font-semibold text-[#eef4fa]">
+            <span>{meta.icon}</span>
+            <span className="truncate">„{mission.name}“</span>
+          </div>
+          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-[#93a4b8]">
+            <span className="font-medium" style={{ color: civ?.color ?? '#eef4fa' }}>
+              {civ?.name ?? 'Unbekanntes Volk'}
+            </span>
+            <span>·</span>
+            <span>{meta.label}</span>
+            <span>·</span>
+            <span className="text-[#eef4fa]">
+              {bodyName(world, mission.fromBodyId)} → {bodyName(world, mission.toBodyId)}
+            </span>
+          </div>
+        </div>
+        <span
+          className={`font-display shrink-0 rounded-md border px-2 py-0.5 text-xs font-semibold ${statusBadge.cls}`}
+        >
+          {statusBadge.label}
+        </span>
+      </div>
+
+      {mission.status === 'en_route' && (
+        <div className="mt-3 space-y-1.5 rounded-lg border border-[#2a384a] bg-[#121821]/75 p-2.5">
+          <div className="h-2 w-full overflow-hidden rounded-full bg-[#1a2330]">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-[#67d4f1] to-[#34d399] transition-all"
+              style={{ width: `${Math.round(progress * 100)}%` }}
+            />
+          </div>
+          <div className="font-display flex justify-between text-xs tabular-nums text-[#93a4b8]">
+            <span className="font-semibold text-[#67d4f1]">
+              🚀 {Math.round(progress * 100)} %
+            </span>
+            <span>Ankunft in ~{(etaYears * 12).toFixed(1)} Monaten</span>
+          </div>
+        </div>
+      )}
+
+      <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs text-[#eef4fa]">
+        <span className="text-[#93a4b8]">Fracht:</span>
+        <CargoList cargo={mission.cargo} />
+        {mission.crew > 0 && (
+          <span className="font-display tabular-nums text-[#93a4b8]">
+            · 🧑‍🚀 {mission.crew} Crew
+          </span>
+        )}
+      </div>
+      {mission.note && (
+        <p className="mt-1.5 text-xs italic text-[#93a4b8]">{mission.note}</p>
+      )}
+      <div className="font-display mt-1.5 text-xs tabular-nums text-[#93a4b8]">
+        Start: Jahr {Math.floor(mission.launchYear)}
+      </div>
+    </li>
+  );
+}
+
+export function MissionDrawer({ world, onClose, onFlyToColony }: MissionDrawerProps) {
+  const active = world.missions.filter((m) => m.status === 'en_route');
+  const recent = world.missions.filter((m) => m.status !== 'en_route').slice(-10).reverse();
+  const failures = world.missions.filter((m) => m.status === 'failed').length;
+  const ares = world.celestialBodies.find((b) => b.id === 'ares_exo');
+
+  const headerExtra = (
+    <span
+      className={`font-display rounded-lg border px-2.5 py-1 text-xs font-semibold tabular-nums ${
+        active.length > 0
+          ? 'border-[#34d399]/45 bg-[#34d399]/12 text-[#34d399]'
+          : 'border-[#2a384a] bg-[#1a2330] text-[#93a4b8]'
+      }`}
+    >
+      {active.length} aktiv im Orbit
+    </span>
+  );
+
+  return (
+    <ObservatoryDrawer
+      title="Raumfahrt & Mond-Kolonien"
+      subtitle={`${active.length} im Flug · ${world.colonies.length} Kolonien · ${failures} Fehlstarts`}
+      icon={<Rocket className="h-5 w-5 text-[#67d4f1]" />}
+      headerExtra={headerExtra}
+      maxWidthClass="max-w-4xl"
+      onClose={onClose}
+    >
+      <div className="space-y-6">
+        {/* Lunar & Offworld Colonies */}
+        <section className="space-y-3">
+          <h3 className="font-display text-sm font-semibold text-[#eef4fa]">
+            🌕 Mond- & Außenwelt-Kolonien
+          </h3>
+          {world.colonies.length === 0 ? (
+            <p className="rounded-xl border border-dashed border-[#2a384a] bg-[#121821]/60 p-4 text-xs leading-relaxed text-[#93a4b8]">
+              Noch keine Kolonie. Völker ab Epoche 6 mit Raumhafen starten autonom die erste Mond-Expedition —
+              sobald genug H₂-Raketentreibstoff und Stahl bereitliegen.
+            </p>
+          ) : (
+            <ul className="grid gap-3 sm:grid-cols-2">
+              {world.colonies.map((colony) => {
+                const civ = world.civilizations.find((c) => c.id === colony.civId);
+                const tier = COLONY_TIER_META[colony.tier];
+                const lowLifeSupport = colony.lifeSupport < 40;
+                return (
+                  <li key={colony.id} className="obs-card flex flex-col justify-between gap-3 rounded-xl p-4">
+                    <div className="space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-display truncate text-sm font-semibold text-[#eef4fa]">
+                            {tier.icon} {colony.name}
+                          </div>
+                          <div className="mt-0.5 text-xs text-[#93a4b8]">
+                            <span className="font-medium" style={{ color: civ?.color ?? '#eef4fa' }}>
+                              {civ?.name ?? '—'}
+                            </span>{' '}
+                            · {tier.label} · {bodyName(world, colony.bodyId)}
+                          </div>
+                        </div>
+                        <span className="font-display shrink-0 rounded-md border border-[#2a384a] bg-[#121821] px-2 py-0.5 text-xs font-semibold tabular-nums text-[#eef4fa]">
+                          👥 {colony.population}
+                        </span>
+                      </div>
+
+                      <div className="font-display grid grid-cols-2 gap-2 rounded-lg border border-[#2a384a] bg-[#121821]/75 p-2.5 text-xs tabular-nums">
+                        <span className={lowLifeSupport ? 'font-semibold text-[#f87171]' : 'text-[#34d399]'}>
+                          🫁 Lebenserh. {colony.lifeSupport} %
+                        </span>
+                        <span className="text-[#67d4f1]">
+                          ⚡ He-3 {Math.floor(colony.he3Harvested)}
+                        </span>
+                        <span className="text-[#eef4fa]">
+                          🔩 Titan {Math.floor(colony.titaniumHarvested)}
+                        </span>
+                        <span className="text-[#93a4b8]">
+                          🏠{' '}
+                          {colony.he3ShippedHome > 0
+                            ? `${Math.floor(colony.he3ShippedHome)} He-3 heim`
+                            : 'noch keine Lieferung'}
+                        </span>
+                      </div>
+
+                      {colony.buildings.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 text-xs text-[#93a4b8]">
+                          {colony.buildings.map((b, idx) => (
+                            <span
+                              key={`${b}-${idx}`}
+                              title={COLONY_BUILDING_META[b].label}
+                              className="rounded-md border border-[#2a384a] bg-[#121821] px-1.5 py-0.5"
+                            >
+                              {COLONY_BUILDING_META[b].icon}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => onFlyToColony(colony)}
+                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#67d4f1]/50 bg-[#67d4f1]/15 px-3 py-2 text-xs font-semibold text-[#eef4fa] transition hover:border-[#67d4f1] hover:bg-[#67d4f1]/25 cursor-pointer"
+                    >
+                      <Compass className="h-3.5 w-3.5 text-[#67d4f1]" />
+                      <span>Zur Kolonie fliegen</span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          {ares && (
+            <div className="obs-card flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-xs">
+              <span className="text-[#93a4b8]">
+                🔭 Observatoriums-Scan nach {ares.icon}{' '}
+                <span className="font-medium text-[#eef4fa]">{ares.name}</span>
+              </span>
+              <span
+                className={`font-display font-semibold tabular-nums ${
+                  ares.discovered ? 'text-[#34d399]' : 'text-[#67d4f1]'
+                }`}
+              >
+                {ares.discovered ? 'Entdeckt' : `${Math.round(ares.scanProgress)} %`}
+              </span>
+            </div>
+          )}
+        </section>
+
+        {/* Active Missions */}
+        <section className="space-y-3 border-t border-[#2a384a] pt-5">
+          <h3 className="font-display text-sm font-semibold text-[#eef4fa]">
+            🚀 Missionen im Flug
+          </h3>
+          {active.length === 0 ? (
+            <p className="rounded-xl border border-dashed border-[#2a384a] bg-[#121821]/60 px-4 py-3.5 text-xs text-[#93a4b8]">
+              Aktuell ist keine Rakete unterwegs.
+            </p>
+          ) : (
+            <ul className="space-y-2.5">
+              {active.map((m) => (
+                <MissionRow key={m.id} world={world} mission={m} />
+              ))}
+            </ul>
+          )}
+        </section>
+
+        {/* History */}
+        {recent.length > 0 && (
+          <section className="space-y-3 border-t border-[#2a384a] pt-5">
+            <h3 className="font-display text-sm font-semibold text-[#eef4fa]">
+              📜 Letzte Missionen & Fehlstarts
+            </h3>
+            <ul className="space-y-2.5">
+              {recent.map((m) => (
+                <MissionRow key={m.id} world={world} mission={m} />
+              ))}
+            </ul>
+          </section>
+        )}
+      </div>
+    </ObservatoryDrawer>
+  );
+}

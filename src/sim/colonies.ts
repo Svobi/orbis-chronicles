@@ -1,0 +1,360 @@
+import { getArtifactBonusesForCiv } from './artifacts';
+import { gainCardDiscovery } from './cards';
+import { OBSERVATORY_SCAN_ORDER } from './celestial';
+import { getDecreeModifiersForCiv } from './decrees';
+import {
+  DEPOSIT_HARVEST_TABLE,
+  MASTERY_BY_ID,
+  addGood,
+  consumeEdibleFood,
+  getGood,
+  getMasteryEfficiency,
+  getTotalFood,
+} from './data/economyCatalog';
+import { ProductionHooks, advanceMastery } from './production';
+import { SeededRng } from './rng';
+import {
+  CelestialBodyId,
+  Civilization,
+  ColonyBuildingType,
+  ColonyTier,
+  MemoryEntry,
+  OffworldColony,
+  ShipMission,
+  WorldState,
+} from './types';
+
+/** Hooks shared by the Phase 6A space layer (colonies, missions & space AI). */
+export interface SpaceHooks extends ProductionHooks {
+  nextId: () => number;
+  discoverBody: (bodyId: CelestialBodyId) => { ok: boolean; message: string };
+}
+
+export function pushSpaceMemory(list: MemoryEntry[], entry: MemoryEntry, maxLen = 40): void {
+  list.unshift(entry);
+  if (list.length > maxLen) list.length = maxLen;
+}
+
+export const COLONY_TIER_META: Record<ColonyTier, { label: string; icon: string; popCap: number }> = {
+  outpost: { label: 'Außenposten', icon: '⛺', popCap: 8 },
+  dome: { label: 'Mond-Kuppel', icon: '🫧', popCap: 16 },
+  base: { label: 'Mond-Basis mit Observatorium', icon: '🔭', popCap: 30 },
+};
+
+export const COLONY_BUILDING_META: Record<ColonyBuildingType, { label: string; icon: string }> = {
+  landing_pad: { label: 'Landeplatz', icon: '🛬' },
+  he3_extractor: { label: 'Helium-3-Extraktor', icon: '⚡' },
+  pressure_dome: { label: 'Druckkuppel', icon: '🫧' },
+  lunar_observatory: { label: 'Mond-Observatorium', icon: '🔭' },
+};
+
+const COLONY_NAMES = ['Tranquilla', 'Lumen', 'Kopernika', 'Aurora', 'Mare Nova', 'Helios', 'Selenis', 'Argentum'];
+
+export function getCivColonies(state: WorldState, civId: number): OffworldColony[] {
+  return state.colonies.filter((c) => c.civId === civId);
+}
+
+export function findColonyAtTile(state: WorldState, bodyId: CelestialBodyId, tileId: number): OffworldColony | null {
+  return state.colonies.find((c) => c.bodyId === bodyId && c.tileId === tileId) ?? null;
+}
+
+/** Construction metal on hand: Mond-Titan first, freighted home Stahl as fallback. */
+export function getBuildMetal(colony: OffworldColony): number {
+  return getGood(colony.goods, 'lunar_titanium') + getGood(colony.goods, 'steel');
+}
+
+function consumeBuildMetal(colony: OffworldColony, amount: number): void {
+  const ti = Math.min(getGood(colony.goods, 'lunar_titanium'), amount);
+  addGood(colony.goods, 'lunar_titanium', -ti);
+  addGood(colony.goods, 'steel', -(amount - ti));
+}
+
+/** Mond-Titan a colony keeps for its own next upgrade (the rest is freighted home). */
+export function getTitaniumReserve(colony: OffworldColony): number {
+  if (!colony.buildings.includes('he3_extractor')) return 2;
+  if (colony.tier === 'outpost') return 4;
+  if (colony.tier === 'dome' && !colony.buildings.includes('lunar_observatory')) return 6;
+  return 0;
+}
+
+/**
+ * Founds an abstract Lunar Colony on the best free tile of `bodyId`: Helium-3 / Mond-Titan on the tile
+ * itself or its immediate neighbors score highest, other colonies keep a one-tile distance.
+ */
+export function foundColony(
+  state: WorldState,
+  civ: Civilization,
+  bodyId: CelestialBodyId,
+  mission: ShipMission,
+  hooks: SpaceHooks,
+): OffworldColony | null {
+  const body = state.celestialBodies.find((b) => b.id === bodyId);
+  if (!body || body.tiles.length === 0) return null;
+  const tiles = body.tiles;
+
+  const blocked = new Set<number>();
+  for (const c of state.colonies) {
+    if (c.bodyId !== bodyId) continue;
+    blocked.add(c.tileId);
+    for (const n of tiles[c.tileId]?.neighbors ?? []) blocked.add(n);
+  }
+  const depositValue = (resource: string, amount: number): number =>
+    resource === 'helium3' ? 3 * (amount / 50) : resource === 'lunar_titanium' ? 2 * (amount / 50) : 0;
+
+  let best = -1;
+  let bestScore = -1;
+  for (const t of tiles) {
+    if (blocked.has(t.id)) continue;
+    let score = depositValue(t.resource, t.resourceAmount);
+    const inReach = new Set([t.resource]);
+    for (const n of t.neighbors) {
+      score += depositValue(tiles[n].resource, tiles[n].resourceAmount) * 0.8;
+      inReach.add(tiles[n].resource);
+    }
+    if (inReach.has('helium3') && inReach.has('lunar_titanium')) score += 2.5;
+    if (t.biome === 'lunar_maria') score += 0.15;
+    if (score > bestScore) {
+      bestScore = score;
+      best = t.id;
+    }
+  }
+  if (best < 0) return null;
+
+  const tile = tiles[best];
+  const usedNames = new Set(state.colonies.map((c) => c.name));
+  const freeName = COLONY_NAMES.map((n) => `${n}-Station`).find((n) => !usedNames.has(n));
+  const colony: OffworldColony = {
+    id: hooks.nextId(),
+    civId: civ.id,
+    bodyId,
+    tileId: best,
+    name: freeName ?? `Mondkolonie ${state.colonies.length + 1}`,
+    foundedYear: state.year,
+    tier: 'outpost',
+    population: Math.max(2, mission.crew),
+    goods: { ...mission.cargo },
+    buildings: ['landing_pad'],
+    lifeSupport: 70,
+    morale: 70,
+    shortages: [],
+    chronicle: [{ year: state.year, icon: '🌕', text: `Gegründet von der Crew der „${mission.name}“.` }],
+    he3Harvested: 0,
+    titaniumHarvested: 0,
+    he3ShippedHome: 0,
+  };
+  tile.ownerCivId = civ.id;
+  if (!tile.customName) tile.customName = colony.name;
+  state.colonies.push(colony);
+
+  const msg = `🌕 Mond-Kolonie! ${civ.name} gründet „${colony.name}“ auf ${body.name} — erster Fußabdruck im Regolith! (+20 ⚡)`;
+  pushSpaceMemory(state.chronicle, { year: state.year, icon: '🌕', text: msg }, 50);
+  hooks.onTicker('🌕', msg, null, { civId: civ.id });
+  hooks.onWorldPoints(20);
+  hooks.onSoundCue('milestone');
+  advanceMastery(state, civ, 'colony_craft', 3, null, hooks);
+  return colony;
+}
+
+/**
+ * Adds observatory scan progress toward the next undiscovered world (Phase 6A: Ares-IV) and
+ * discovers it at 100 %. Returns the scanned body id (or null when nothing is left to find).
+ */
+export function applyScanProgress(
+  state: WorldState,
+  gain: number,
+  hooks: SpaceHooks,
+  discovererLabel: string,
+  civId?: number,
+): CelestialBodyId | null {
+  const target = OBSERVATORY_SCAN_ORDER.map((id) => state.celestialBodies.find((b) => b.id === id)).find(
+    (b) => b !== undefined && !b.discovered,
+  );
+  if (!target) return null;
+  if (civId !== undefined) {
+    gain *= getDecreeModifiersForCiv(state.activeDecrees, civId).spaceProgressMult;
+    const scanCiv = state.civilizations.find((c) => c.id === civId);
+    if (scanCiv) gain *= getArtifactBonusesForCiv(state, scanCiv).spaceProgressMult;
+  }
+  target.scanProgress = Math.min(100, Number((target.scanProgress + gain).toFixed(1)));
+  if (target.scanProgress >= 100) {
+    hooks.discoverBody(target.id);
+    const msg = `🪐 ${discovererLabel} entdeckt ${target.name}! Eine neue Welt am Himmel — sichtbar im Himmelskörper-Wechsler (+30 ⚡)`;
+    pushSpaceMemory(state.chronicle, { year: state.year, icon: '🪐', text: msg }, 50);
+    hooks.onTicker('🪐', msg, null, civId !== undefined ? { civId } : undefined);
+    hooks.onWorldPoints(30);
+    hooks.onSoundCue('milestone');
+  }
+  return target.id;
+}
+
+/**
+ * Yearly abstract simulation of every off-world colony (no citizen agents — O(colonies)):
+ * water from ice, life support consumption, autonomous Helium-3 / Mond-Titan extraction with real
+ * exhaustion, tier upgrades (Außenposten → Mond-Kuppel → Mond-Basis) and Lunar Observatory scanning.
+ */
+export function stepColoniesYearly(state: WorldState, rng: SeededRng, hooks: SpaceHooks): void {
+  const civById = new Map(state.civilizations.map((c) => [c.id, c]));
+
+  for (const colony of [...state.colonies]) {
+    const civ = civById.get(colony.civId);
+    const body = state.celestialBodies.find((b) => b.id === colony.bodyId);
+    const tile = body?.tiles[colony.tileId];
+    if (!civ || !body || !tile) continue;
+    const tiles = body.tiles;
+    const g = colony.goods;
+    const pop = Math.max(1, colony.population);
+    const ccEff = getMasteryEfficiency(civ.mastery.colony_craft);
+    const note = (icon: string, text: string) => pushSpaceMemory(colony.chronicle, { year: state.year, icon, text }, 24);
+
+    // 1. Melt water ice for drinking water
+    const needWater = pop * 0.5;
+    if (getGood(g, 'water') < needWater && getGood(g, 'water_ice') >= 1) {
+      const melt = Math.min(getGood(g, 'water_ice'), Math.ceil(needWater / 2));
+      addGood(g, 'water_ice', -melt);
+      addGood(g, 'water', melt * 2);
+    }
+
+    // 2. Hydroponics (colony_craft >= 55 %) grow food inside the domes
+    if (civ.mastery.colony_craft >= 55) addGood(g, 'food', Number((pop * 0.3 * ccEff).toFixed(1)));
+
+    // 3. Life support: leaky early habitats consume far more (Learning by Doing!)
+    const leak = 1 / Math.sqrt(Math.max(0.3, ccEff));
+    const wantWater = pop * 0.5 * leak;
+    const wantFood = pop * 0.5 * leak;
+    const wantKits = pop * 0.2 * leak;
+    const gotWater = Math.min(getGood(g, 'water'), wantWater);
+    addGood(g, 'water', -gotWater);
+    const gotFood = consumeEdibleFood(g, wantFood);
+    const gotKits = Math.min(getGood(g, 'life_support'), wantKits);
+    addGood(g, 'life_support', -gotKits);
+    const coverage = (gotWater / wantWater) * 0.4 + (gotFood / wantFood) * 0.4 + (gotKits / wantKits) * 0.2;
+    colony.lifeSupport = Math.round(Math.max(0, Math.min(100, colony.lifeSupport + (coverage - 0.6) * 45)));
+    const hasObservatory = colony.buildings.includes('lunar_observatory');
+    const moraleTarget = colony.lifeSupport * 0.6 + 30 + (hasObservatory ? 10 : 0);
+    colony.morale = Math.round(colony.morale + (moraleTarget - colony.morale) * 0.4);
+
+    if (colony.lifeSupport < 20 && rng.chance(0.5)) {
+      colony.population = Math.max(0, colony.population - 1);
+      const thought = MASTERY_BY_ID.get('colony_craft')?.failureThought ?? 'Ein Leck in der Kuppel!';
+      note('⚠️', `${thought} (Lebenserhaltung ${colony.lifeSupport} %, ein Siedler verloren)`);
+      hooks.onTicker('⚠️', `${colony.name} (${civ.name}): ${thought}`, null, { civId: civ.id });
+    }
+    if (colony.population <= 0) {
+      state.colonies = state.colonies.filter((c) => c.id !== colony.id);
+      tile.ownerCivId = null;
+      const msg = `🕯️ Die Mond-Kolonie „${colony.name}“ von ${civ.name} wurde aufgegeben — die Lebenserhaltung versagte.`;
+      pushSpaceMemory(state.chronicle, { year: state.year, icon: '🕯️', text: msg }, 50);
+      hooks.onTicker('🕯️', msg, null, { civId: civ.id });
+      continue;
+    }
+
+    // 4. Autonomous extraction on the colony tile & immediate neighbors (real exhaustion!)
+    const workers = Math.min(1, colony.population / 4);
+    const extractor = colony.buildings.includes('he3_extractor') ? 1.7 : 1;
+    for (const tid of [colony.tileId, ...tile.neighbors]) {
+      const t = tiles[tid];
+      if (!t || t.resourceAmount <= 0 || (t.resource !== 'helium3' && t.resource !== 'lunar_titanium')) continue;
+      const def = DEPOSIT_HARVEST_TABLE[t.resource];
+      if (!def) continue;
+      const skill = civ.mastery[def.domain];
+      const reach = tid === colony.tileId ? 1 : 0.7;
+      const mult = def.primaryGood === 'helium3' ? extractor : 1;
+      const amount = Number(
+        Math.min(t.resourceAmount, def.baseYield * getMasteryEfficiency(skill) * workers * reach * mult * 1.5).toFixed(1),
+      );
+      if (amount <= 0) continue;
+      addGood(g, def.primaryGood, amount);
+      if (def.primaryGood === 'helium3') colony.he3Harvested = Number((colony.he3Harvested + amount).toFixed(1));
+      else colony.titaniumHarvested = Number((colony.titaniumHarvested + amount).toFixed(1));
+      for (const bp of def.byProducts ?? []) {
+        if (skill >= (bp.minSkill ?? 0) && rng.chance(bp.chance)) {
+          addGood(g, bp.good, bp.amount);
+          if (bp.announce) hooks.onTicker('✨', `${colony.name} findet seltenes Sternen-Erz im Mond-Gestein!`, null, { civId: civ.id });
+        }
+      }
+      t.resourceAmount = Math.max(0, Number((t.resourceAmount - amount * def.depleteFactor * 2).toFixed(1)));
+      if (t.resourceAmount <= 0.5) {
+        const label = t.resource === 'helium3' ? 'Helium-3-Ader' : 'Mond-Titan-Vorkommen';
+        t.resourceAmount = 0;
+        note('⛏️', `Ein ${label} ist erschöpft.`);
+        hooks.onTicker('⛏️', `${colony.name}: Ein ${label} auf ${body.name} ist erschöpft!`, null, { civId: civ.id });
+      }
+      advanceMastery(state, civ, def.domain, 0.25, null, hooks);
+      gainCardDiscovery(state, civ, 1.5);
+    }
+
+    // 5. Colony buildings & tier upgrades
+    if (!colony.buildings.includes('he3_extractor') && getBuildMetal(colony) >= 2) {
+      consumeBuildMetal(colony, 2);
+      colony.buildings.push('he3_extractor');
+      note('⚡', 'Der erste Helium-3-Extraktor läuft!');
+      hooks.onTicker('⚡', `${colony.name} (${civ.name}) nimmt einen Helium-3-Extraktor in Betrieb!`, null, { civId: civ.id });
+    }
+    if (
+      colony.tier === 'outpost' &&
+      colony.population >= 6 &&
+      civ.mastery.colony_craft >= 15 &&
+      colony.lifeSupport >= 45 &&
+      getBuildMetal(colony) >= 4
+    ) {
+      consumeBuildMetal(colony, 4);
+      colony.tier = 'dome';
+      colony.buildings.push('pressure_dome');
+      const msg = `🫧 ${colony.name} (${civ.name}) wächst zur Mond-Kuppel — eine leuchtende Druckkuppel über dem Regolith! (+10 ⚡)`;
+      note('🫧', 'Die Druckkuppel ist geschlossen — wir atmen freier.');
+      pushSpaceMemory(state.chronicle, { year: state.year, icon: '🫧', text: msg }, 50);
+      hooks.onTicker('🫧', msg, null, { civId: civ.id });
+      hooks.onWorldPoints(10);
+    }
+    if (
+      colony.tier === 'dome' &&
+      !hasObservatory &&
+      colony.population >= 8 &&
+      civ.mastery.optics_craft >= 55 &&
+      getBuildMetal(colony) >= 6 &&
+      getGood(g, 'lenses') >= 2
+    ) {
+      consumeBuildMetal(colony, 6);
+      addGood(g, 'lenses', -2);
+      colony.tier = 'base';
+      colony.buildings.push('lunar_observatory');
+      const msg = `🔭 ${colony.name} (${civ.name}) wird zur Mond-Basis mit Observatorium — der Blick ins Sonnensystem öffnet sich! (+20 ⚡)`;
+      note('🔭', 'Das Mond-Observatorium richtet sein Teleskop auf die Nachbarwelten.');
+      pushSpaceMemory(state.chronicle, { year: state.year, icon: '🔭', text: msg }, 50);
+      hooks.onTicker('🔭', msg, null, { civId: civ.id });
+      hooks.onWorldPoints(20);
+      hooks.onSoundCue('milestone');
+    }
+
+    // 6. Learning by living: every colony year teaches Astro-Kolonisation
+    advanceMastery(state, civ, 'colony_craft', 1.4, null, hooks);
+
+    // 7. Natural growth in healthy colonies
+    const yearsOfSupplies = Math.min(getGood(g, 'water') + getGood(g, 'water_ice') * 2, getTotalFood(g)) / (pop * 0.5);
+    if (
+      colony.lifeSupport >= 70 &&
+      yearsOfSupplies >= 2 &&
+      colony.population < COLONY_TIER_META[colony.tier].popCap &&
+      rng.chance(0.35)
+    ) {
+      colony.population += 1;
+    }
+
+    // 8. Lunar Observatory scanning → discovers Ares-IV
+    if (colony.buildings.includes('lunar_observatory')) {
+      const opticsBonus = getGood(g, 'precision_optics') >= 1 ? 1.25 : 1;
+      const gain = 6 * getMasteryEfficiency(civ.mastery.optics_craft) * opticsBonus;
+      if (applyScanProgress(state, gain, hooks, `Das Mond-Observatorium von ${colony.name} (${civ.name})`, civ.id)) {
+        advanceMastery(state, civ, 'optics_craft', 1.0, null, hooks);
+      }
+    }
+
+    // 9. Shortage warnings for the inspector
+    const shortages: string[] = [];
+    if (getGood(g, 'water') + getGood(g, 'water_ice') * 2 < pop * 0.5) shortages.push('💧 Wasser knapp');
+    if (getTotalFood(g) < pop * 0.5) shortages.push('🍞 Proviant knapp');
+    if (getGood(g, 'life_support') < pop * 0.2) shortages.push('🫁 Lebenserhaltungs-Kits knapp');
+    if (colony.lifeSupport < 40) shortages.push(`⚠️ Lebenserhaltung kritisch (${colony.lifeSupport} %)`);
+    colony.shortages = shortages;
+  }
+}

@@ -1,0 +1,288 @@
+import { GeodesicCell, buildGeodesicSphere } from './geodesic';
+import { Noise3D } from './noise3d';
+import { SeededRng } from './rng';
+import { Biome, CelestialBody, CelestialBodyKind, ResourceType, Tile } from './types';
+import { Vec3, angleBetween3, norm3 } from './vec3';
+
+const MOON_NAMES = ['Selene', 'Lunia', 'Caelis', 'Nyxia', 'Asteria', 'Vespera'] as const;
+
+function makeTile(
+  cell: GeodesicCell,
+  fields: Pick<Tile, 'elevation' | 'temperature' | 'biome' | 'resource' | 'resourceAmount'>,
+): Tile {
+  return {
+    id: cell.id,
+    center: cell.center,
+    corners: cell.corners,
+    neighbors: cell.neighbors,
+    isPentagon: cell.isPentagon,
+    elevation: fields.elevation,
+    temperature: fields.temperature,
+    moisture: 0,
+    fertility: 0,
+    biome: fields.biome,
+    isWater: false,
+    resource: fields.resource,
+    resourceAmount: fields.resourceAmount,
+    landmark: 'none',
+    roadWear: 0,
+    pollution: 0,
+    ownerCivId: null,
+    settlementId: null,
+    customName: null,
+  };
+}
+
+function randomUnit(rng: SeededRng): Vec3 {
+  return norm3({ x: rng.range(-1, 1), y: rng.range(-1, 1), z: rng.range(-1, 1) });
+}
+
+/** Guarantees at least one deposit of `resource` exists among `candidates` (keeps small grids exciting). */
+function ensureDeposit(
+  tiles: Tile[],
+  candidates: number[],
+  resource: ResourceType,
+  min: number,
+  max: number,
+  rng: SeededRng,
+): void {
+  if (candidates.length === 0 || tiles.some((t) => t.resource === resource)) return;
+  const tile = tiles[rng.pick(candidates)];
+  tile.resource = resource;
+  tile.resourceAmount = rng.int(min, max);
+}
+
+/**
+ * Sculpts a geodesic Moon (subdivisions = 3 -> 642 hex/pentagon cells):
+ * dark low basalt maria, pale regolith highlands and 6–9 crater basins with raised rims,
+ * seeded with sparse Helium-3 (maria) & Mond-Titan (crater rims) deposits.
+ */
+export function generateMoonTiles(seed: number, subdivisions = 3): Tile[] {
+  const cells = buildGeodesicSphere(subdivisions).cells;
+  const noise = new Noise3D(seed);
+  const rng = new SeededRng(seed ^ 0x6c756e61);
+
+  const maria = Array.from({ length: rng.int(3, 4) }, () => ({
+    dir: randomUnit(rng),
+    radius: rng.range(0.45, 0.75),
+  }));
+  const craters = Array.from({ length: rng.int(6, 9) }, () => ({
+    dir: randomUnit(rng),
+    radius: rng.range(0.16, 0.3),
+  }));
+
+  const rimIds: number[] = [];
+  const mariaIds: number[] = [];
+
+  const tiles = cells.map((cell) => {
+    const { x, y, z } = cell.center;
+    const n = noise.fbm(x * 2.2, y * 2.2, z * 2.2, 4, 2.1, 0.5);
+
+    // Irregular basalt basins: angular falloff warped by noise
+    let mare = 0;
+    for (const m of maria) {
+      const t = 1 - angleBetween3(cell.center, m.dir) / m.radius + n * 0.35;
+      mare = Math.max(mare, Math.max(0, Math.min(1, t * 1.6)));
+    }
+
+    let elevation = 0.24 + n * 0.1 - mare * 0.19;
+    let craterZone: 'none' | 'bowl' | 'rim' = 'none';
+    for (const cr of craters) {
+      const rel = angleBetween3(cell.center, cr.dir) / cr.radius;
+      if (rel < 0.72) {
+        elevation = Math.min(elevation, 0.02 + rel * 0.06);
+        craterZone = 'bowl';
+      } else if (rel < 1.2 && craterZone !== 'bowl') {
+        elevation = Math.max(elevation, 0.46 + (1 - Math.abs(rel - 0.95) / 0.25) * 0.1);
+        craterZone = 'rim';
+      }
+    }
+    elevation = Math.max(0, Math.min(0.6, elevation));
+
+    const biome: Biome =
+      craterZone !== 'none' ? 'lunar_crater' : mare > 0.5 ? 'lunar_maria' : 'lunar_regolith';
+    const temperature = Math.max(-40, Math.min(20, 20 - Math.abs(y) * 60 + n * 4));
+
+    let resource: ResourceType = 'none';
+    let resourceAmount = 0;
+    if (biome === 'lunar_maria') {
+      mariaIds.push(cell.id);
+      if (rng.chance(0.06)) {
+        resource = 'helium3';
+        resourceAmount = rng.int(450, 750);
+      }
+    } else if (craterZone === 'rim') {
+      rimIds.push(cell.id);
+      if (rng.chance(0.05)) {
+        resource = 'lunar_titanium';
+        resourceAmount = rng.int(400, 700);
+      }
+    }
+    if (resource === 'none' && rng.chance(0.04)) {
+      resource = rng.chance(0.6) ? 'stone' : 'quartz';
+      resourceAmount = rng.int(300, 600);
+    }
+
+    return makeTile(cell, { elevation, temperature, biome, resource, resourceAmount });
+  });
+
+  ensureDeposit(tiles, mariaIds, 'helium3', 450, 750, rng);
+  ensureDeposit(tiles, rimIds, 'lunar_titanium', 400, 700, rng);
+  return tiles;
+}
+
+interface ExoProfile {
+  tempBase: number;
+  tempLatSwing: number;
+  classify: (elevation: number, n: number) => Biome;
+  deposits: { resource: ResourceType; chance: number; min: number; max: number }[];
+}
+
+const EXO_PROFILES: Record<'desert_exo' | 'ice_exo' | 'alien_exo', ExoProfile> = {
+  desert_exo: {
+    tempBase: 48,
+    tempLatSwing: 40,
+    classify: (e) => (e > 0.62 ? 'mountain' : e > 0.4 ? 'volcanic' : 'desert'),
+    deposits: [
+      { resource: 'iron', chance: 0.05, min: 450, max: 700 },
+      { resource: 'quartz', chance: 0.05, min: 400, max: 650 },
+      { resource: 'starmetal', chance: 0.012, min: 300, max: 450 },
+    ],
+  },
+  ice_exo: {
+    tempBase: -30,
+    tempLatSwing: 45,
+    classify: (e) => (e > 0.62 ? 'mountain' : e > 0.3 ? 'snow' : 'tundra'),
+    deposits: [
+      { resource: 'helium3', chance: 0.05, min: 500, max: 750 },
+      { resource: 'crystal', chance: 0.04, min: 400, max: 650 },
+      { resource: 'quartz', chance: 0.03, min: 350, max: 600 },
+    ],
+  },
+  alien_exo: {
+    tempBase: 26,
+    tempLatSwing: 30,
+    classify: (e, n) => (e > 0.55 ? 'volcanic' : n > 0.05 ? 'forest' : 'lunar_crater'),
+    deposits: [
+      { resource: 'crystal', chance: 0.06, min: 450, max: 650 },
+      { resource: 'starmetal', chance: 0.025, min: 350, max: 450 },
+      { resource: 'lunar_titanium', chance: 0.03, min: 400, max: 700 },
+    ],
+  },
+};
+
+/** Generates real, visitable geodesic tiles for a newly discovered world of the given kind. */
+export function generateExoplanetTiles(seed: number, kind: CelestialBodyKind, subdivisions = 3): Tile[] {
+  if (kind === 'moon' || kind === 'home_planet') return generateMoonTiles(seed, subdivisions);
+  const profile = EXO_PROFILES[kind];
+  const cells = buildGeodesicSphere(subdivisions).cells;
+  const noise = new Noise3D(seed);
+  const detail = new Noise3D(seed ^ 0x2f6b1e);
+  const rng = new SeededRng(seed ^ 0x65786f21);
+
+  return cells.map((cell) => {
+    const { x, y, z } = cell.center;
+    const n = noise.fbm(x * 1.7, y * 1.7, z * 1.7, 4, 2.05, 0.52);
+    const ridge = Math.pow(Math.max(0, 1 - Math.abs(detail.fbm(x * 3, y * 3, z * 3, 3)) - 0.4), 2) * 0.7;
+    const elevation = Math.max(0, Math.min(0.9, 0.25 + n * 0.45 + ridge));
+    const biome = profile.classify(elevation, n);
+    const temperature = Math.round(profile.tempBase - Math.abs(y) * profile.tempLatSwing + n * 6);
+
+    let resource: ResourceType = 'none';
+    let resourceAmount = 0;
+    for (const d of profile.deposits) {
+      if (rng.chance(d.chance)) {
+        resource = d.resource;
+        resourceAmount = rng.int(d.min, d.max);
+        break;
+      }
+    }
+    return makeTile(cell, { elevation, temperature, biome, resource, resourceAmount });
+  });
+}
+
+/** Order in which Lunar Observatories scan for undiscovered worlds (Phase 6A reaches Ares-IV). */
+export const OBSERVATORY_SCAN_ORDER: CelestialBody['id'][] = ['ares_exo'];
+
+/** Startplanet + its 6-Eck-Mond (both discovered) and three locked exoplanets awaiting discovery. */
+export function generateInitialCelestialBodies(seed: number, homePlanetName: string): CelestialBody[] {
+  const rng = new SeededRng(seed ^ 0x63656c65);
+  const moonName = rng.pick(MOON_NAMES);
+  const locked = {
+    discovered: false,
+    hasAtmosphere: false,
+    hasOcean: false,
+    hasClouds: false,
+    subdivisions: 3,
+    visualScale: 0.9,
+    tiles: [] as Tile[],
+    scanProgress: 0,
+  };
+
+  return [
+    {
+      id: 'home',
+      name: homePlanetName,
+      kind: 'home_planet',
+      icon: '🌍',
+      description: 'Dein Startplanet — hier lebt und wächst deine Zivilisation.',
+      discovered: true,
+      discoveryEpochHint: '',
+      hasAtmosphere: true,
+      hasOcean: true,
+      hasClouds: true,
+      subdivisions: 4,
+      visualScale: 1.0,
+      tiles: [],
+      scanProgress: 100,
+      orbit: { parentId: null, radiusAU: 1, periodYears: 1, phase: 0 },
+    },
+    {
+      id: 'moon',
+      name: moonName,
+      kind: 'moon',
+      icon: '🌕',
+      description: 'Der luftleere 6-Eck-Mond deines Startplaneten: Basaltmeere, Krater und Helium-3.',
+      discovered: true,
+      discoveryEpochHint: '',
+      hasAtmosphere: false,
+      hasOcean: false,
+      hasClouds: false,
+      subdivisions: 3,
+      visualScale: 0.85,
+      tiles: generateMoonTiles(seed ^ 0x4d6f6f6e, 3),
+      scanProgress: 100,
+      orbit: { parentId: 'home', radiusAU: 0.0026, periodYears: 0.075, phase: rng.range(0, Math.PI * 2) },
+    },
+    {
+      ...locked,
+      id: 'ares_exo',
+      name: 'Ares-IV',
+      kind: 'desert_exo',
+      icon: '🪐',
+      description: 'Ein rostroter Wüstenplanet mit Eisen- und Quarzfeldern.',
+      discoveryEpochHint: 'Entdeckbar ab Epoche 6 (Mond-Observatorium)',
+      orbit: { parentId: null, radiusAU: 1.52, periodYears: 1.88, phase: rng.range(0, Math.PI * 2) },
+    },
+    {
+      ...locked,
+      id: 'kryos_exo',
+      name: 'Kryos-II',
+      kind: 'ice_exo',
+      icon: '❄️',
+      description: 'Eine gefrorene Eiswelt voller Helium-3 und Äther-Kristalle.',
+      discoveryEpochHint: 'Entdeckbar ab Epoche 7 (Interplanetare Sonde)',
+      orbit: { parentId: null, radiusAU: 5.2, periodYears: 11.9, phase: rng.range(0, Math.PI * 2) },
+    },
+    {
+      ...locked,
+      id: 'xeno_exo',
+      name: 'Xeno-Vael',
+      kind: 'alien_exo',
+      icon: '👽',
+      description: 'Eine fremdartige Welt mit leuchtenden Kristallwäldern und Sternen-Erz.',
+      discoveryEpochHint: 'Entdeckbar ab Epoche 8 (Sprungantrieb)',
+      orbit: { parentId: null, radiusAU: 42000, periodYears: 0, phase: 0 },
+    },
+  ];
+}

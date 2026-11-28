@@ -1,0 +1,15 @@
+Copyright (c) 2026 Svobi
+All Rights Reserved.
+
+This repository and the software "Orbis — Chronicles of a World" (including its
+source code, simulation rules, game design, procedural 3D models, shaders, and
+audio synthesis) are proprietary and protected by copyright.
+
+No permission is granted to copy, modify, redistribute, sublicense, or use this
+software commercially or non-commercially, in whole or in part, without prior
+written permission from the copyright holder — except for viewing and forking
+solely as permitted by GitHub's Terms of Service, and playing the official
+hosted web build.
+
+Third-party open-source libraries and fonts included in or used to build this
+project remain subject to their respective licenses; see THIRD_PARTY_LICENSES.md.
