@@ -1,13 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Dices, Globe, Sparkles, X } from 'lucide-react';
+import { Check, Dices, Globe, Lock, Sparkles, X } from 'lucide-react';
 import { PLANET_TYPES } from '../sim/data/catalog';
+import { LEGACY_BONUS_CATALOG, getUnlockedLegacies } from '../sim/megaprojects';
 import { PLANET_NAMES } from '../sim/names';
-import { PlanetType } from '../sim/types';
+import { LegacyBonusId, PlanetType } from '../sim/types';
 
 export interface NewWorldModalProps {
   open: boolean;
   onClose: () => void;
-  onCreate: (opts: { planetName: string; seed: number; planetType: PlanetType }) => void;
+  onCreate: (opts: {
+    planetName: string;
+    seed: number;
+    planetType: PlanetType;
+    activeLegacy: LegacyBonusId | null;
+  }) => void;
 }
 
 function randomSeed(): number {
@@ -22,10 +28,13 @@ export function NewWorldModal({ open, onClose, onCreate }: NewWorldModalProps) {
   const [planetName, setPlanetName] = useState<string>(() => randomPlanetName());
   const [seedText, setSeedText] = useState<string>(() => String(randomSeed()));
   const [planetType, setPlanetType] = useState<PlanetType>('earthlike');
+  const [activeLegacy, setActiveLegacy] = useState<LegacyBonusId | null>(null);
+  const [unlockedLegacies, setUnlockedLegacies] = useState<LegacyBonusId[]>(() => getUnlockedLegacies());
   const dialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (open) {
+      setUnlockedLegacies(getUnlockedLegacies());
       dialogRef.current?.focus();
     }
   }, [open]);
@@ -37,7 +46,7 @@ export function NewWorldModal({ open, onClose, onCreate }: NewWorldModalProps) {
     const parsed = Number.parseInt(seedText.replace(/[^0-9]/g, ''), 10);
     const seed = Number.isFinite(parsed) && parsed > 0 ? parsed : randomSeed();
     const finalName = planetName.trim() || randomPlanetName();
-    onCreate({ planetName: finalName, seed, planetType });
+    onCreate({ planetName: finalName, seed, planetType, activeLegacy });
     // Prepare fresh defaults for next time
     setPlanetName(randomPlanetName());
     setSeedText(String(randomSeed()));
@@ -180,6 +189,56 @@ export function NewWorldModal({ open, onClose, onCreate }: NewWorldModalProps) {
                         {selected && <Check className="h-4 w-4 shrink-0 text-[#67d4f1]" />}
                       </div>
                       <p className="mt-1 text-xs leading-snug text-[#93a4b8]">{pt.desc}</p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* New Game+ Legacy Selector */}
+          <div className="space-y-2.5 border-t border-[#2a384a] pt-4">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-display text-xs font-semibold text-[#93a4b8]">
+                Vermächtnis (Neues Spiel+)
+              </span>
+              <span className="font-display text-xs tabular-nums text-[#93a4b8]">
+                {unlockedLegacies.length}/{LEGACY_BONUS_CATALOG.length} freigeschaltet
+              </span>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {LEGACY_BONUS_CATALOG.map((leg) => {
+                const unlocked = unlockedLegacies.includes(leg.id);
+                const selected = unlocked && activeLegacy === leg.id;
+                return (
+                  <button
+                    key={leg.id}
+                    type="button"
+                    disabled={!unlocked}
+                    onClick={() => setActiveLegacy((cur) => (cur === leg.id ? null : leg.id))}
+                    className={`obs-card flex items-start gap-2.5 rounded-xl p-3 text-left transition ${
+                      !unlocked
+                        ? 'cursor-not-allowed opacity-60'
+                        : selected
+                          ? 'cursor-pointer border-[#f5b942] bg-[#f5b942]/12 ring-1 ring-[#f5b942]/40'
+                          : 'cursor-pointer hover:border-[#67d4f1]/50'
+                    }`}
+                  >
+                    <span className="text-lg leading-none">{leg.icon}</span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="font-display truncate text-xs font-semibold text-[#eef4fa]">
+                          {leg.label}
+                        </span>
+                        {selected ? (
+                          <Check className="h-3.5 w-3.5 shrink-0 text-[#f5b942]" />
+                        ) : !unlocked ? (
+                          <Lock className="h-3.5 w-3.5 shrink-0 text-[#93a4b8]" />
+                        ) : null}
+                      </div>
+                      <p className="mt-1 text-xs leading-snug text-[#93a4b8]">
+                        {unlocked ? leg.desc : leg.unlockHint}
+                      </p>
                     </div>
                   </button>
                 );

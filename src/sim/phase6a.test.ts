@@ -265,7 +265,7 @@ describe('Phase 6A: Save/Load migration', () => {
     expect(engine.state.colonies.length).toBe(1);
 
     const json = serializeSaveFile(engine.state, createInitialDeck(new SeededRng(1)));
-    expect(JSON.parse(json).version).toBe(3);
+    expect(JSON.parse(json).version).toBe(4);
     const restored = deserializeSaveFile(json).world;
     expect(restored.colonies).toEqual(engine.state.colonies);
     expect(restored.missions).toEqual(engine.state.missions);

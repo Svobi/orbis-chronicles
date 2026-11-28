@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { WorldEngine } from '../sim/engine';
 import { getSystemOfBody } from '../sim/galaxy';
+import { isMegaprojectCompleted } from '../sim/megaprojects';
 import { getMissionProgress } from '../sim/missions';
 import { StarSystem } from '../sim/types';
 import { makeGlowTexture, makeLabelTexture } from './systemMap';
@@ -243,6 +244,7 @@ export class GalaxyMapController {
   private computeSignature(): string {
     const s = this.engine.state;
     return [
+      `gate:${isMegaprojectCompleted(s, 'jump_gate_network') ? 1 : 0}`,
       ...s.starSystems.map((x) => `${x.id}:${x.discovered ? 1 : 0}`),
       ...s.alienPowers.map((a) => `${a.id}:${a.contactedByCivIds.length}`),
     ].join('|');
@@ -351,26 +353,34 @@ export class GalaxyMapController {
       if (sys.discovered) discoveredVisuals.push(visual);
     }
 
-    // Dashed jump lanes: home → every discovered neighbor, plus a chain between discovered neighbors
+    // Jump lanes: dashed normally, crisp glowing cyan/ice-blue gate beams once Sprungtor-Netz is complete!
     const home = discoveredVisuals.find((v) => v.system.distanceLy === 0);
     const neighbors = discoveredVisuals.filter((v) => v.system.distanceLy > 0);
     const segments: [THREE.Vector3, THREE.Vector3][] = [];
     if (home) for (const n of neighbors) segments.push([home.pos, n.pos]);
     for (let i = 1; i < neighbors.length; i++) segments.push([neighbors[i - 1].pos, neighbors[i].pos]);
     if (segments.length > 0) {
-      const laneMat = new THREE.LineDashedMaterial({
-        color: 0x67d4f1,
-        transparent: true,
-        opacity: 0.45,
-        dashSize: 0.5,
-        gapSize: 0.35,
-      });
+      const gateComplete = isMegaprojectCompleted(state, 'jump_gate_network');
+      const laneMat = gateComplete
+        ? new THREE.LineBasicMaterial({
+            color: new THREE.Color(0x67d4f1).multiplyScalar(1.85),
+            transparent: true,
+            opacity: 0.92,
+            blending: THREE.AdditiveBlending,
+          })
+        : new THREE.LineDashedMaterial({
+            color: 0x67d4f1,
+            transparent: true,
+            opacity: 0.45,
+            dashSize: 0.5,
+            gapSize: 0.35,
+          });
       d.mats.push(laneMat);
       for (const [a, b] of segments) {
         const geo = new THREE.BufferGeometry().setFromPoints([a, b]);
         d.geos.push(geo);
         const line = new THREE.Line(geo, laneMat);
-        line.computeLineDistances();
+        if (!gateComplete) line.computeLineDistances();
         this.systemGroup.add(line);
       }
     }
@@ -380,7 +390,7 @@ export class GalaxyMapController {
     const state = this.engine.state;
     let idx = 0;
     for (const m of state.missions) {
-      if (idx >= MAX_WARP_SPARKS || m.status !== 'en_route' || m.drive !== 'warp') continue;
+      if (idx >= MAX_WARP_SPARKS || m.status !== 'en_route' || (m.drive !== 'warp' && m.drive !== 'gate')) continue;
       const from = getSystemOfBody(state, m.fromBodyId);
       const to = getSystemOfBody(state, m.toBodyId);
       if (!from || !to) continue;

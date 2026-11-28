@@ -137,7 +137,7 @@ describe('Phase 5: Scarcity, Mastery (0->100%), Salt Spoilage, 12 Needs, Barter 
     // Every card carries an Evolution Epoch; Epoch-1 civs discover Epoch-1 (or rare Epoch-2 vision) cards
     for (const card of FATE_CARD_POOL) {
       expect(card.epoch).toBeGreaterThanOrEqual(1);
-      expect(card.epoch).toBeLessThanOrEqual(8);
+      expect(card.epoch).toBeLessThanOrEqual(10);
     }
     const rng = new SeededRng(7);
     for (let i = 0; i < 40; i++) {

@@ -431,7 +431,11 @@ export type WorldActionId =
   // Phase 6C: Interstellar Fate Cards
   | 'spawn_water_ice'
   | 'drive_breakthrough'
-  | 'first_contact_signal';
+  | 'first_contact_signal'
+  // Phase 6D: Megastructures & Transcendence Cards
+  | 'dyson_spark'
+  | 'star_seed'
+  | 'builders_echo';
 
 export interface Tile {
   id: number;
@@ -878,6 +882,10 @@ export interface CelestialBody {
   /** Phase 6A: Observatory scan progress 0..100 until discovery (100 for already discovered bodies) */
   scanProgress: number;
   orbit: CelestialOrbit;
+  /** Phase 6D: Planetary terraforming progress 0..100 for exoplanets */
+  terraformProgress?: number;
+  /** Phase 6D: True once terraforming reached 100 % (living biosphere, reduced life-support drain) */
+  terraformed?: boolean;
 }
 
 /** Phase 6A: abstract off-world colony tiers (no per-citizen AI on the Moon — 60 FPS!). */
@@ -890,7 +898,9 @@ export type ColonyBuildingType =
   | 'lunar_observatory'
   // Phase 6B
   | 'fusion_reactor'
-  | 'xeno_lab';
+  | 'xeno_lab'
+  // Phase 6D
+  | 'terraform_station';
 
 export interface OffworldColony {
   id: number;
@@ -917,7 +927,7 @@ export interface OffworldColony {
 
 export type ShipMissionKind = 'expedition' | 'colony_ship' | 'freighter' | 'envoy';
 export type ShipMissionStatus = 'en_route' | 'arrived' | 'failed';
-export type PropulsionTier = 'chemical' | 'fusion' | 'warp';
+export type PropulsionTier = 'chemical' | 'fusion' | 'warp' | 'gate';
 
 export interface ShipMission {
   id: number;
@@ -1004,6 +1014,31 @@ export interface AlienPower {
   tradeCount: number;
 }
 
+/** Phase 6D: Galactic Megaprojects, Transcendence & New Game+ Legacy. */
+export type MegaprojectId = 'dyson_swarm' | 'jump_gate_network' | 'terraform_mirror' | 'star_archive';
+
+export interface MegaprojectState {
+  id: MegaprojectId;
+  progress: number; // 0..100
+  completedYear: number | null;
+  contributorCivIds: number[];
+  /** Optional target body for terraform_mirror */
+  targetBodyId?: CelestialBodyId | null;
+}
+
+export type TranscendencePathId = 'cosmic_mind' | 'living_garden' | 'galactic_symphony' | 'eternal_builders';
+
+export interface TranscendenceRecord {
+  year: number;
+  civId: number;
+  civName: string;
+  path: TranscendencePathId;
+  title: string;
+  summary: string;
+}
+
+export type LegacyBonusId = 'legacy_mind' | 'legacy_garden' | 'legacy_symphony' | 'legacy_builders';
+
 export interface WorldState {
   planetName: string;
   planetType: PlanetType;
@@ -1072,6 +1107,12 @@ export interface WorldState {
   xenoRelations: DiplomacyRelation[];
   /** Phase 6C: Friedliche Galaxie — disables every alien conflict & raid */
   peacefulGalaxy: boolean;
+  /** Phase 6D: Cooperative galactic megaprojects */
+  megaprojects: MegaprojectState[];
+  /** Phase 6D: First civilization to achieve Epoch 10 Transcendence */
+  transcendence: TranscendenceRecord | null;
+  /** Phase 6D: Active New Game+ Legacy Perk chosen at world creation */
+  activeLegacy?: LegacyBonusId | null;
   /** Dirty tile IDs for incremental 3D planet mesh updates */
   dirtyTiles: Set<number>;
   allTilesDirty: boolean;

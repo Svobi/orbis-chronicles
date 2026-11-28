@@ -83,6 +83,14 @@ import {
   stepWondersYearly,
 } from './mythsAndWonders';
 import { discoverStarSystem, generateGalaxy, stepGalaxyDiscoveryYearly } from './galaxy';
+import {
+  MEGAPROJECT_BY_ID,
+  advanceMegaprojectProgress,
+  getStarArchiveResearchMult,
+  isMegaprojectCompleted,
+  stepMegaprojectsYearly,
+  triggerTranscendence,
+} from './megaprojects';
 import { stepMissionsYearly } from './missions';
 import { CIV_PALETTES, PLANET_NAMES, generateCitizenName, generateCivName, generateSettlementName } from './names';
 import {
@@ -92,6 +100,7 @@ import {
 } from './production';
 import { SeededRng, hashStringToSeed } from './rng';
 import { stepSpaceAIYearly } from './spaceAI';
+import { applyTerraformingBiomes, isTerraformableExoplanet, stepTerraformingYearly } from './terraform';
 import { seedXenoSites, stepXenoSitesYearly } from './xeno';
 import {
   ArtifactId,
@@ -104,6 +113,7 @@ import {
   EverydayItemId,
   GoodId,
   HistorySnapshot,
+  LegacyBonusId,
   MasteryDomainId,
   PlanetType,
   ResourceType,
@@ -134,6 +144,7 @@ export interface WorldInitOptions {
   planetName?: string;
   planetType?: PlanetType;
   subdivisions?: number;
+  activeLegacy?: LegacyBonusId | null;
 }
 
 const YEAR_DURATION_SIM_SECONDS = 22;
@@ -176,6 +187,7 @@ export class WorldEngine {
       options.planetName ?? this.rng.pick(PLANET_NAMES),
       options.planetType ?? 'earthlike',
       options.subdivisions ?? 4,
+      options.activeLegacy ?? null,
     );
   }
 
@@ -196,6 +208,7 @@ export class WorldEngine {
       options.planetName || this.rng.pick(PLANET_NAMES),
       options.planetType ?? 'earthlike',
       options.subdivisions ?? 4,
+      options.activeLegacy ?? null,
     );
   }
 
@@ -204,8 +217,16 @@ export class WorldEngine {
     planetName: string,
     planetType: PlanetType,
     subdivisions: number,
+    activeLegacy: LegacyBonusId | null = null,
   ): WorldState {
     const { tiles, clouds } = generatePlanetTiles(seed, planetType, subdivisions);
+    if (activeLegacy === 'legacy_garden') {
+      for (const t of tiles) {
+        if (!t.isWater && t.biome !== 'mountain' && t.biome !== 'snow') {
+          t.fertility = Math.min(1, Number((t.fertility + 0.12).toFixed(2)));
+        }
+      }
+    }
     const celestialBodies = generateInitialCelestialBodies(seed, planetName);
     const galaxy = generateGalaxy(seed);
     const state: WorldState = {
@@ -217,7 +238,7 @@ export class WorldEngine {
       year: 1,
       yearProgress: 0.15,
       seasonNorth: 'spring',
-      worldPoints: 0,
+      worldPoints: activeLegacy === 'legacy_builders' ? 15 : 0,
       pointsPerYear: 0,
       globalCo2: 280,
       globalTempDelta: 0,
@@ -268,6 +289,9 @@ export class WorldEngine {
       alienPowers: galaxy.alienPowers,
       xenoRelations: [],
       peacefulGalaxy: false,
+      megaprojects: [],
+      transcendence: null,
+      activeLegacy,
       dirtyTiles: new Set<number>(),
       allTilesDirty: true,
     };
@@ -380,7 +404,10 @@ export class WorldEngine {
       civ.pointsPerYear = Number(civRate.toFixed(1));
       totalPointsPerYear += civRate;
     }
-    // Ongoing decree upkeep (⚡/Jahr) is deducted continuously; pointsPerYear shows the NET flow
+    // Ongoing decree upkeep (⚡/Jahr) is deducted continuously; Dyson Swarm grants +18 ⚡/Jahr passive!
+    if (isMegaprojectCompleted(s, 'dyson_swarm')) {
+      totalPointsPerYear += 18;
+    }
     const decreeUpkeep = getTotalDecreeUpkeepPerYear(s.activeDecrees);
     const netPointsPerYear = totalPointsPerYear - decreeUpkeep;
     s.pointsPerYear = Number(netPointsPerYear.toFixed(1));
@@ -602,6 +629,8 @@ export class WorldEngine {
         aBonus.researchMult *
         mythBonus.researchMult *
         wonderBonus.researchMult *
+        getStarArchiveResearchMult(s, civ.id) *
+        (s.activeLegacy === 'legacy_mind' ? 1.15 : 1) *
         (hasLivingHero ? 1.5 : 1);
       researchMultByCiv.set(civ.id, resMult);
 
@@ -659,6 +688,9 @@ export class WorldEngine {
         }
         if (civ.epoch === 6) {
           launchOrbitalSatellite(s, civ, this.rng, this.nextEntityId++);
+        }
+        if (civ.epoch === 10 && s.transcendence === null) {
+          triggerTranscendence(s, civ, this.createSpaceHooks());
         }
         this.onSoundCue?.('milestone');
       }
@@ -910,7 +942,9 @@ export class WorldEngine {
     }
 
     // Yearly plant regeneration, animal breeding, water recovery & sacred grove reforestation (no neighbor spreading!)
-    const globalNature = getDecreeModifiersForCiv(s.activeDecrees, -1).forestRegrowBonus;
+    const globalNature =
+      getDecreeModifiersForCiv(s.activeDecrees, -1).forestRegrowBonus *
+      (s.activeLegacy === 'legacy_garden' ? 1.2 : 1);
     for (const tile of s.tiles) {
       if (tile.resource !== 'none') {
         const cat = getDepositCategory(tile.resource);
@@ -985,6 +1019,9 @@ export class WorldEngine {
     // Phase 6C: deep-space discovery of neighbor stars & living alien politics
     stepGalaxyDiscoveryYearly(s, hooks);
     stepAlienPowersYearly(s, this.rng, hooks);
+    // Phase 6D: planetary terraforming & cooperative galactic megaprojects
+    stepTerraformingYearly(s, this.rng, hooks);
+    stepMegaprojectsYearly(s, this.rng, hooks);
   }
 
   /** Phase 6C: Friedliche Galaxie (synced from the settings) disables every alien conflict & raid. */
@@ -1397,8 +1434,14 @@ export class WorldEngine {
       epochProgress: 0,
       epochBlockers: [],
       intelligence: 16,
-      devotion: 55,
-      devotionReasons: [{ label: 'Erwachen auf der Welt', delta: 55 }],
+      devotion: state.activeLegacy === 'legacy_symphony' ? 67 : 55,
+      devotionReasons:
+        state.activeLegacy === 'legacy_symphony'
+          ? [
+              { label: 'Erwachen auf der Welt', delta: 55 },
+              { label: 'Klang der Harmonie', delta: 12 },
+            ]
+          : [{ label: 'Erwachen auf der Welt', delta: 55 }],
       culture: {
         ecology: this.rng.int(-30, 50),
         collective: this.rng.int(-30, 40),
@@ -2447,6 +2490,10 @@ export class WorldEngine {
       return this.performInterstellarCard(action, cost);
     }
 
+    if (action === 'dyson_spark' || action === 'builders_echo') {
+      return this.performMegaprojectCard(action, cost);
+    }
+
     if (action === 'observatory_lens') {
       const observatories = s.colonies.filter((c) => c.buildings.includes('lunar_observatory'));
       if (observatories.length === 0) {
@@ -2466,6 +2513,29 @@ export class WorldEngine {
     const body = this.getActiveBody();
     const tile = this.getActiveTiles()[tileId];
     if (!tile || body.id === 'home') return { ok: false, message: 'Ungültiges Ziel.' };
+
+    if (action === 'star_seed') {
+      if (!isTerraformableExoplanet(body)) {
+        return { ok: false, message: 'Sternensaat wirkt nur auf terraformbaren Exoplaneten (Ares-IV, Pyros, Kryos-II, Xeno-Vael).' };
+      }
+      const prev = body.terraformProgress ?? 0;
+      if (prev >= 100) {
+        return { ok: false, message: `${body.name} ist bereits vollständig zu einer lebenden Welt erblüht!` };
+      }
+      this.spend(cost);
+      const next = Math.min(100, Number((prev + 35).toFixed(1)));
+      body.terraformProgress = next;
+      applyTerraformingBiomes(s, body, prev, next);
+      s.allTilesDirty = true;
+      const msg =
+        next >= 100
+          ? `🌍 Sternensaat vollendet ${body.name} — eine neue grüne Welt erwacht!`
+          : `🌱 Sternensaat begrünt ${body.name} (+35 % Terraforming → ${Math.round(next)} %)!`;
+      pushMemory(s.chronicle, { year: s.year, icon: '🌱', text: msg }, 50);
+      this.pushTicker('🌱', msg, null, { tileId: tile.id });
+      this.onSoundCue?.(next >= 100 ? 'milestone' : 'terraform');
+      return { ok: true, message: msg };
+    }
 
     if (action === 'supply_capsule') {
       const colony = s.colonies.find(
@@ -2562,6 +2632,61 @@ export class WorldEngine {
     return { ok: true, message: `📡 Erstkontakt-Signal: ${leader.name} grüßt die ${target.name} in Frieden!` };
   }
 
+  /** Phase 6D instant cards: 🌌 Dyson-Funke & ✴️ Echo der Erbauer. */
+  private performMegaprojectCard(
+    action: 'dyson_spark' | 'builders_echo',
+    cost: number,
+  ): { ok: boolean; message: string } {
+    const s = this.state;
+    const hooks = this.createSpaceHooks();
+
+    if (action === 'dyson_spark') {
+      const active = s.megaprojects.find((m) => m.completedYear === null);
+      const targetId =
+        active?.id ??
+        (['dyson_swarm', 'jump_gate_network', 'terraform_mirror', 'star_archive'] as const).find(
+          (id) => !isMegaprojectCompleted(s, id),
+        );
+      if (!targetId) {
+        return { ok: false, message: 'Alle 4 galaktischen Megaprojekte sind bereits vollendet!' };
+      }
+      this.spend(cost);
+      const leaderId = [...s.civilizations].sort((a, b) => b.epoch - a.epoch)[0]?.id ?? null;
+      const proj = advanceMegaprojectProgress(s, targetId, 30, leaderId, hooks);
+      const def = MEGAPROJECT_BY_ID.get(targetId)!;
+      const msg = `🌌 Dyson-Funke! ${def.label} springt um +30 % (jetzt ${Math.round(proj.progress)} %)!`;
+      pushMemory(s.chronicle, { year: s.year, icon: '🌌', text: msg }, 50);
+      this.pushTicker('🌌', msg, null);
+      this.onSoundCue?.(proj.completedYear !== null ? 'milestone' : 'gift');
+      return { ok: true, message: msg };
+    }
+
+    // builders_echo: +12 % to all 4 space masteries and +15 happiness across all civs
+    if (s.civilizations.length === 0) {
+      return { ok: false, message: 'Platziere zuerst dein erstes Volk.' };
+    }
+    this.spend(cost);
+    const spaceDomains: MasteryDomainId[] = ['astro_craft', 'colony_craft', 'xeno_craft', 'terraform_craft'];
+    for (const civ of s.civilizations) {
+      const cap = getMasteryCapForEpoch(civ.epoch);
+      for (const dom of spaceDomains) {
+        const cur = civ.mastery[dom] ?? 0;
+        civ.mastery[dom] = Number(Math.min(cap, cur + 12).toFixed(1));
+      }
+    }
+    for (const c of s.citizens) {
+      c.needs.happiness = Math.min(100, c.needs.happiness + 15);
+    }
+    for (const st of s.settlements) {
+      st.happiness = Math.min(100, st.happiness + 15);
+    }
+    const msg = '✴️ Echo der Erbauer! +12 % auf alle 4 Raumfahrt-Meisterschaften & +15 Zufriedenheit für alle Völker!';
+    pushMemory(s.chronicle, { year: s.year, icon: '✴️', text: msg }, 50);
+    this.pushTicker('✴️', msg, null);
+    this.onSoundCue?.('milestone');
+    return { ok: true, message: msg };
+  }
+
   /** Restores a full saved WorldState (from LocalStorage or JSON import). */
   public loadState(savedWorld: WorldState): void {
     this.state = {
@@ -2577,6 +2702,9 @@ export class WorldEngine {
       alienPowers: savedWorld.alienPowers ?? generateGalaxy(savedWorld.seed).alienPowers,
       xenoRelations: savedWorld.xenoRelations ?? [],
       peacefulGalaxy: savedWorld.peacefulGalaxy ?? false,
+      megaprojects: savedWorld.megaprojects ?? [],
+      transcendence: savedWorld.transcendence ?? null,
+      activeLegacy: savedWorld.activeLegacy ?? null,
       dirtyTiles: new Set<number>(),
       allTilesDirty: true,
     };

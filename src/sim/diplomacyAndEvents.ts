@@ -148,10 +148,12 @@ export function stepDiplomacyYearly(
       const artCountB = state.artifacts.filter((a) => a.ownerCivId === civB.id).length;
       const artifactEnvy = Math.abs(artCountA - artCountB) * 2.5;
 
+      const legacySymp = state.activeLegacy === 'legacy_symphony';
       const drift =
         (modA.diplomacyRateBonus + modB.diplomacyRateBonus) * 0.6 +
         (civA.culture.cooperation + civB.culture.cooperation) * 0.04 +
-        (artA.diplomacyBonus + artB.diplomacyBonus) * 0.5 -
+        (artA.diplomacyBonus + artB.diplomacyBonus) * 0.5 +
+        (legacySymp ? 2 : 0) -
         artifactEnvy +
         rng.range(-4, 4);
 
@@ -177,7 +179,7 @@ export function stepDiplomacyYearly(
       }
 
       // Friendly physical goods barter trade (scarcity-driven! Knowledge/items are RARELY shared to avoid tech-rush!)
-      if ((rel.status === 'trade' || rel.status === 'alliance') && rng.chance(0.55)) {
+      if ((rel.status === 'trade' || rel.status === 'alliance') && rng.chance(legacySymp ? 0.72 : 0.55)) {
         const traded = executePhysicalBarterTrade(state, civA, capA, civB, capB, rng, {
           onTicker: (icon, text, t, extra) => {
             if (t) hooks.onTicker(icon, text, t, extra);

@@ -15,7 +15,9 @@ import {
   meetsRecipeRequirements,
 } from './data/economyCatalog';
 import { getDecreeModifiersForCiv } from './decrees';
+import { getStarArchiveResearchMult } from './megaprojects';
 import { SeededRng } from './rng';
+import { isTerraformableExoplanet } from './terraform';
 import {
   BuildingType,
   Citizen,
@@ -76,7 +78,9 @@ export function advanceMastery(
   const cap = getMasteryCapForEpoch(civ.epoch);
   if (current >= cap) return current;
   const curveMult = current < 25 ? 0.85 : current < 60 ? 0.55 : 0.32;
-  const gain = Math.max(0.01, baseGain * intFactor * dMod.researchMult * dMod.masteryXpMult * curveMult);
+  const archiveMult = getStarArchiveResearchMult(state, civ.id);
+  const legacyMult = state.activeLegacy === 'legacy_mind' ? 1.15 : 1;
+  const gain = Math.max(0.01, baseGain * intFactor * dMod.researchMult * dMod.masteryXpMult * archiveMult * legacyMult * curveMult);
   const next = Math.min(cap, Number((current + gain).toFixed(2)));
   civ.mastery[domain] = next;
 
@@ -303,8 +307,22 @@ export function evaluateEpochBlockers(state: WorldState, civ: Civilization): str
       blockers.push('Interstellarer Handel oder Kolonie in einem Nachbarsystem (z. B. Xeno-Vael)');
     }
   } else {
-    // Epoch 9 → 10 milestones arrive in Phase 6D
-    blockers.push('🔒 Megaprojekte & Transzendenz folgen in Phase 6D');
+    // Phase 6D: Epoch 9 → 10 Transcendence Gate
+    const hasCompletedMegaproject = state.megaprojects.some((m) => m.completedYear !== null);
+    const hasTerraformed50 = state.celestialBodies.some(
+      (b) => isTerraformableExoplanet(b) && (b.terraformProgress ?? 0) >= 50,
+    );
+    const alliedAliens = state.xenoRelations.filter((r) => r.civAId === civ.id && r.status === 'alliance').length;
+    const hasSecondaryMilestone = hasTerraformed50 || (civ.mastery.xeno_craft ?? 0) >= 75 || alliedAliens >= 2;
+    if (!hasCompletedMegaproject) {
+      blockers.push('Mindestens 1 Megaprojekt vollenden');
+    }
+    if (!hasSecondaryMilestone) {
+      blockers.push('Exoplanet ≥ 50 % terraformen, Xeno-Tech ≥ 75 % oder ≥ 2 Alien-Bündnisse');
+    }
+    if ((civ.mastery.astro_craft ?? 0) < 75) {
+      blockers.push('Raumfahrt & Antrieb ≥ 75 %');
+    }
   }
   return blockers;
 }

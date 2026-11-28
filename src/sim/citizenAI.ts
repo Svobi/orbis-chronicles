@@ -490,7 +490,8 @@ export function stepCitizensAndSettlements(
       }
     } else {
       const builders = Math.max(1, locals.filter((c) => c.role === 'builder').length);
-      const speed = (1 + (builders - 1) * 0.45) * dMod.workSpeedMult * dMod.buildSpeedMult * aBonus.workSpeedMult;
+      const legacyBuildMult = state.activeLegacy === 'legacy_builders' ? 1.25 : 1;
+      const speed = (1 + (builders - 1) * 0.45) * dMod.workSpeedMult * dMod.buildSpeedMult * aBonus.workSpeedMult * legacyBuildMult;
       settlement.construction.progress = Math.min(
         100,
         settlement.construction.progress + (dtSim * speed * 100) / settlement.construction.workRequired,

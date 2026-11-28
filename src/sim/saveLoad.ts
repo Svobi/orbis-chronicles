@@ -11,13 +11,13 @@ import { seedXenoSites } from './xeno';
 export const SAVE_STORAGE_KEY = 'orbis_world_save_v1';
 
 /**
- * Current save format: v3 = Phase 6B (Xeno-Ruins, fusion drive, exoplanets Pyros & Kryos-II, 16 masteries).
- * v2 = Phase 6A (colonies, missions, space masteries, scan progress). v1 & v2 still load.
+ * Current save format: v4 = Phase 6D (Megaprojects, Terraforming, Transcendence & Legacy).
+ * v3 = Phase 6B/6C, v2 = Phase 6A, v1 = base. All older versions still load seamlessly.
  */
-export const SAVE_VERSION = 3;
+export const SAVE_VERSION = 4;
 
 export interface OrbisSaveFile {
-  version: 1 | 2 | 3;
+  version: 1 | 2 | 3 | 4;
   savedAtIso: string;
   world: Omit<WorldState, 'dirtyTiles'>;
   deck: CardDeckState;
@@ -36,7 +36,7 @@ export function serializeSaveFile(world: WorldState, deck: CardDeckState): strin
 
 export function deserializeSaveFile(rawJson: string): { world: WorldState; deck: CardDeckState } {
   const parsed = JSON.parse(rawJson) as Partial<OrbisSaveFile>;
-  if (!parsed || (parsed.version !== 1 && parsed.version !== 2 && parsed.version !== 3) || !parsed.world || !parsed.deck) {
+  if (!parsed || (parsed.version !== 1 && parsed.version !== 2 && parsed.version !== 3 && parsed.version !== 4) || !parsed.world || !parsed.deck) {
     throw new Error('Ungültige Orbis-Speicherdatei.');
   }
   if (!Array.isArray(parsed.world.tiles) || parsed.world.tiles.length === 0) {
@@ -113,6 +113,10 @@ export function deserializeSaveFile(rawJson: string): { world: WorldState; deck:
     alienPowers: parsed.world.alienPowers ?? galaxy.alienPowers,
     xenoRelations: parsed.world.xenoRelations ?? [],
     peacefulGalaxy: parsed.world.peacefulGalaxy ?? false,
+    // Phase 6D: Megaprojects, Transcendence & New Game+ Legacy
+    megaprojects: parsed.world.megaprojects ?? [],
+    transcendence: parsed.world.transcendence ?? null,
+    activeLegacy: parsed.world.activeLegacy ?? null,
     // Multi-hex cities: older saves have no expanded district hexes
     settlements: (parsed.world.settlements ?? []).map((s) => ({ ...s, districtTileIds: s.districtTileIds ?? [] })),
     // Fügungen overhaul: max 3 active decrees + 5-slot draft pool
@@ -170,6 +174,8 @@ function migrateBody(body: CelestialBody, defaults: CelestialBody[]): CelestialB
     ...body,
     scanProgress: body.scanProgress ?? (body.discovered ? 100 : 0),
     orbit: body.orbit ?? fallback?.orbit ?? { parentId: null, radiusAU: 1, periodYears: 1, phase: 0 },
+    terraformProgress: body.terraformProgress ?? 0,
+    terraformed: body.terraformed ?? false,
   };
 }
 

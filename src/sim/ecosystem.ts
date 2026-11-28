@@ -1,5 +1,6 @@
 import { getArtifactBonusesForCiv } from './artifacts';
 import { getDecreeModifiersForCiv } from './decrees';
+import { isMegaprojectCompleted } from './megaprojects';
 import { WONDER_BY_ID } from './mythsAndWonders';
 import { SeededRng } from './rng';
 import { Tile, WorldState } from './types';
@@ -57,6 +58,7 @@ export function stepEcosystemYearly(
     if (artBonus.co2Reduction > 0) absorb += artBonus.co2Reduction;
     if (dMod.forestRegrowBonus > 1.2) emit *= 0.6;
     emit *= dMod.co2Mult;
+    if (isMegaprojectCompleted(state, 'dyson_swarm')) emit *= 0.5;
 
     // Eco Arboretum wonder absorbs massive CO2!
     for (const w of state.wonders) {

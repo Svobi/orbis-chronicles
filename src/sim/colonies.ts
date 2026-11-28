@@ -2,6 +2,8 @@ import { getArtifactBonusesForCiv } from './artifacts';
 import { gainCardDiscovery } from './cards';
 import { OBSERVATORY_SCAN_ORDER } from './celestial';
 import { getDecreeModifiersForCiv } from './decrees';
+import { isMegaprojectCompleted } from './megaprojects';
+import { isTerraformableExoplanet } from './terraform';
 import {
   DEPOSIT_HARVEST_TABLE,
   MASTERY_BY_ID,
@@ -49,6 +51,7 @@ export const COLONY_BUILDING_META: Record<ColonyBuildingType, { label: string; i
   lunar_observatory: { label: 'Mond-Observatorium', icon: '🔭' },
   fusion_reactor: { label: 'Fusionsreaktor', icon: '⚛️' },
   xeno_lab: { label: 'Xeno-Labor', icon: '👽' },
+  terraform_station: { label: 'Terraform-Station', icon: '🌱' },
 };
 
 /** Off-world deposits colonies extract autonomously (Xeno-Reliktstätten only once their ruin is excavated). */
@@ -235,21 +238,23 @@ export function stepColoniesYearly(state: WorldState, rng: SeededRng, hooks: Spa
     // 2. Hydroponics (colony_craft >= 55 %) grow food inside the domes
     if (civ.mastery.colony_craft >= 55) addGood(g, 'food', Number((pop * 0.3 * ccEff).toFixed(1)));
 
-    // 3. Life support: leaky early habitats consume far more (Learning by Doing!)
+    // 3. Life support: leaky early habitats consume far more (Learning by Doing!); terraformed worlds cut kit need by 75%
     const leak = 1 / Math.sqrt(Math.max(0.3, ccEff));
+    const terraformedMult = body.terraformed ? 0.25 : 1;
     const wantWater = pop * 0.5 * leak;
     const wantFood = pop * 0.5 * leak;
-    const wantKits = pop * 0.2 * leak;
+    const wantKits = pop * 0.2 * leak * terraformedMult;
     const gotWater = Math.min(getGood(g, 'water'), wantWater);
     addGood(g, 'water', -gotWater);
     const gotFood = consumeEdibleFood(g, wantFood);
     const gotKits = Math.min(getGood(g, 'life_support'), wantKits);
     addGood(g, 'life_support', -gotKits);
     const coverage = (gotWater / wantWater) * 0.4 + (gotFood / wantFood) * 0.4 + (gotKits / wantKits) * 0.2;
-    colony.lifeSupport = Math.round(Math.max(0, Math.min(100, colony.lifeSupport + (coverage - 0.6) * 45)));
+    colony.lifeSupport = Math.round(Math.max(0, Math.min(100, colony.lifeSupport + (coverage - 0.6) * 45 + (body.terraformed ? 6 : 0))));
     const hasObservatory = colony.buildings.includes('lunar_observatory');
-    const moraleTarget = colony.lifeSupport * 0.6 + 30 + (hasObservatory ? 10 : 0);
-    colony.morale = Math.round(colony.morale + (moraleTarget - colony.morale) * 0.4);
+    const mirrorMorale = isMegaprojectCompleted(state, 'terraform_mirror') ? 15 : 0;
+    const moraleTarget = colony.lifeSupport * 0.6 + 30 + (hasObservatory ? 10 : 0) + mirrorMorale;
+    colony.morale = Math.round(Math.min(100, colony.morale + (moraleTarget - colony.morale) * 0.4));
 
     if (colony.lifeSupport < 20 && rng.chance(0.5)) {
       colony.population = Math.max(0, colony.population - 1);
@@ -374,6 +379,20 @@ export function stepColoniesYearly(state: WorldState, rng: SeededRng, hooks: Spa
       colony.buildings.push('xeno_lab');
       note('👽', 'Ein Xeno-Labor erforscht die fremden Ruinen.');
       hooks.onTicker('👽', `${colony.name} (${civ.name}) eröffnet ein Xeno-Labor an den fremden Ruinen!`, null, { civId: civ.id });
+    }
+    if (
+      isTerraformableExoplanet(body) &&
+      !colony.buildings.includes('terraform_station') &&
+      civ.epoch >= 8 &&
+      (civ.mastery.terraform_craft ?? 0) >= 30 &&
+      getBuildMetal(colony) >= 3
+    ) {
+      consumeBuildMetal(colony, 3);
+      colony.buildings.push('terraform_station');
+      note('🌱', 'Eine Terraform-Station beginnt mit dem Aufbau einer Biosphäre!');
+      hooks.onTicker('🌱', `${colony.name} (${civ.name}) errichtet eine Terraform-Station auf ${body.name}!`, null, {
+        civId: civ.id,
+      });
     }
     if (body.kind !== 'moon' && rng.chance(0.5)) {
       // Living on a hostile exoplanet teaches the first steps of terraforming

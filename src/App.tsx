@@ -28,6 +28,7 @@ import {
   ArtifactId,
   CelestialBodyId,
   Citizen,
+  LegacyBonusId,
   OffworldColony,
   OverlayMode,
   PlanetType,
@@ -1102,13 +1103,14 @@ export function App() {
   }, []);
 
   const handleCreateNewWorld = useCallback(
-    (opts: { planetName: string; seed: number; planetType: PlanetType }) => {
+    (opts: { planetName: string; seed: number; planetType: PlanetType; activeLegacy?: LegacyBonusId | null }) => {
       const engine = engineRef.current;
       if (!engine) return;
       engine.resetWorld({
         planetName: opts.planetName,
         seed: opts.seed,
         planetType: opts.planetType,
+        activeLegacy: opts.activeLegacy ?? null,
       });
       deckRngRef.current = new SeededRng(engine.state.seed ^ 0x4f726269);
       setDeck(createInitialDeck(deckRngRef.current));

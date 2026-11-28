@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { WorldEngine } from '../sim/engine';
+import { getMegaproject } from '../sim/megaprojects';
 import { getMissionProgress, getYearFraction } from '../sim/missions';
 import { CelestialBody, CelestialBodyId } from '../sim/types';
 
@@ -13,6 +14,7 @@ const ORBIT_SCALE = 7;
 const MOON_ORBIT_RADIUS = 0.95;
 const MAX_SHIP_MARKERS = 32;
 const ORBIT_SEGMENTS = 160;
+const DYSON_SHARD_COUNT = 240;
 
 const BODY_COLORS: Record<CelestialBody['kind'], number> = {
   home_planet: 0x3b82f6,
@@ -106,6 +108,8 @@ export class SystemMapController {
   private readonly chemicalShipMat: THREE.MeshBasicMaterial;
   private readonly fusionGlowMat: THREE.SpriteMaterial;
   private readonly chemicalGlowMat: THREE.SpriteMaterial;
+  private readonly dysonPoints: THREE.Points;
+  private readonly dysonGeo: THREE.BufferGeometry;
 
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointerNdc = new THREE.Vector2();
@@ -154,6 +158,52 @@ export class SystemMapController {
     );
     corona.scale.setScalar(6.5);
     this.scene.add(corona);
+
+    // Dyson Swarm: shimmering golden orbital ring of solar collector shards around the star
+    const dysonPos = new Float32Array(DYSON_SHARD_COUNT * 3);
+    const dysonCol = new Float32Array(DYSON_SHARD_COUNT * 3);
+    const goldA = new THREE.Color(0xf5b942).multiplyScalar(1.55);
+    const goldB = new THREE.Color(0xffe08a).multiplyScalar(1.75);
+    const shardCol = new THREE.Color();
+    let dSeed = 9001;
+    const dRand = () => {
+      dSeed = (dSeed * 16807) % 2147483647;
+      return dSeed / 2147483647;
+    };
+    for (let i = 0; i < DYSON_SHARD_COUNT; i++) {
+      const a = (i / DYSON_SHARD_COUNT) * Math.PI * 2 + (dRand() - 0.5) * 0.2;
+      const r = 1.72 + dRand() * 0.68;
+      const tiltY = (dRand() - 0.5) * 0.42;
+      dysonPos[i * 3] = Math.cos(a) * r;
+      dysonPos[i * 3 + 1] = tiltY;
+      dysonPos[i * 3 + 2] = Math.sin(a) * r;
+      shardCol.copy(goldA).lerp(goldB, dRand());
+      dysonCol[i * 3] = shardCol.r;
+      dysonCol[i * 3 + 1] = shardCol.g;
+      dysonCol[i * 3 + 2] = shardCol.b;
+    }
+    this.dysonGeo = this.trackGeo(new THREE.BufferGeometry());
+    this.dysonGeo.setAttribute('position', new THREE.BufferAttribute(dysonPos, 3));
+    this.dysonGeo.setAttribute('color', new THREE.BufferAttribute(dysonCol, 3));
+    this.dysonGeo.setDrawRange(0, 0);
+    const dysonTex = this.trackTex(makeGlowTexture('rgba(255,244,200,0.95)', 'rgba(245,185,66,0.35)'));
+    this.dysonPoints = new THREE.Points(
+      this.dysonGeo,
+      this.track(
+        new THREE.PointsMaterial({
+          size: 0.22,
+          map: dysonTex,
+          vertexColors: true,
+          transparent: true,
+          opacity: 0.95,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+          sizeAttenuation: true,
+        }),
+      ),
+    );
+    this.dysonPoints.visible = false;
+    this.scene.add(this.dysonPoints);
 
     // Faint background stars
     const starCount = 600;
@@ -228,9 +278,21 @@ export class SystemMapController {
 
   public update(): void {
     if (this.computeBodySignature() !== this.bodySignature) this.rebuildBodies();
+    this.updateDysonSwarm();
     this.updateBodyPositions();
     this.updateShips();
     this.controls.update();
+  }
+
+  private updateDysonSwarm(): void {
+    const dyson = getMegaproject(this.engine.state, 'dyson_swarm');
+    const progress = dyson ? Math.max(0, Math.min(100, dyson.progress)) : 0;
+    const count = Math.round((progress / 100) * DYSON_SHARD_COUNT);
+    this.dysonPoints.visible = count > 0;
+    this.dysonGeo.setDrawRange(0, count);
+    if (count > 0) {
+      this.dysonPoints.rotation.y += 0.004;
+    }
   }
 
   public dispose(): void {
@@ -387,7 +449,7 @@ export class SystemMapController {
       a.add(b).add(this.tmpB.copy(to).multiplyScalar(p * p));
       const mesh = this.shipMeshes[idx];
       const glow = this.shipGlows[idx];
-      const fusion = m.drive === 'fusion';
+      const fusion = m.drive === 'fusion' || m.drive === 'gate';
       mesh.material = fusion ? this.fusionShipMat : this.chemicalShipMat;
       glow.material = fusion ? this.fusionGlowMat : this.chemicalGlowMat;
       mesh.position.copy(a);

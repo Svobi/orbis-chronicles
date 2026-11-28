@@ -162,7 +162,11 @@ describe('Phase 6C: Epoch 8 recipes & gate', () => {
     rel.tradesCount = 1;
     expect(evaluateEpochBlockers(engine.state, civ)).toEqual([]);
     civ.epoch = 9;
-    expect(evaluateEpochBlockers(engine.state, civ)).toEqual(['🔒 Megaprojekte & Transzendenz folgen in Phase 6D']);
+    expect(evaluateEpochBlockers(engine.state, civ)).toEqual([
+      'Mindestens 1 Megaprojekt vollenden',
+      'Exoplanet ≥ 50 % terraformen, Xeno-Tech ≥ 75 % oder ≥ 2 Alien-Bündnisse',
+      'Raumfahrt & Antrieb ≥ 75 %',
+    ]);
   });
 });
 

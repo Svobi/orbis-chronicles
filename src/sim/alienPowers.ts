@@ -1,6 +1,7 @@
 import { SpaceHooks, pushSpaceMemory } from './colonies';
 import { GOOD_BY_ID, addGood, getGood, hasAlienTech } from './data/economyCatalog';
 import { getAliensInSystem, getSystemOfBody } from './galaxy';
+import { isMegaprojectCompleted } from './megaprojects';
 import { advanceMastery, syncLegacyStockpile } from './production';
 import { SeededRng } from './rng';
 import {
@@ -51,14 +52,19 @@ function setScore(rel: DiplomacyRelation, score: number): void {
 
 /** Opening attitude of each archetype on first contact. */
 function initialScore(state: WorldState, civ: Civilization, alien: AlienPower): number {
-  const base = Math.round(alien.temperament.trust * 20);
+  const base = Math.round(alien.temperament.trust * 20) + (state.activeLegacy === 'legacy_symphony' ? 10 : 0);
+  const gateBonus = alien.archetype === 'machine_wardens' && isMegaprojectCompleted(state, 'jump_gate_network') ? 20 : 0;
+  const archiveBonus =
+    (alien.archetype === 'crystal_choir' || alien.archetype === 'traders') && isMegaprojectCompleted(state, 'star_archive')
+      ? 15
+      : 0;
   switch (alien.archetype) {
     case 'traders':
-      return base + 12;
+      return base + 12 + archiveBonus;
     case 'crystal_choir':
-      return base + Math.min(15, getCultureResonance(state, civ) * 2);
+      return base + Math.min(15, getCultureResonance(state, civ) * 2) + archiveBonus;
     case 'machine_wardens':
-      return base + Math.round(getWorthiness(state, civ) * 3);
+      return base + Math.round(getWorthiness(state, civ) * 3) + gateBonus;
     case 'dominion':
       return base - 15;
   }

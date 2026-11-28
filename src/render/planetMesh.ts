@@ -599,6 +599,7 @@ export class PlanetMeshController {
       // Off-world tiles are static; home dirty IDs are covered by the full rebuild when switching back
       state.dirtyTiles.clear();
     } else if (state.allTilesDirty) {
+      this.applyActiveBodyLayers();
       this.refreshAllTiles();
       state.allTilesDirty = false;
       state.dirtyTiles.clear();
@@ -1752,7 +1753,11 @@ export class PlanetMeshController {
         return 0xc7d2fe;
       case 'supply_capsule':
       case 'refresh_deposit':
+      case 'star_seed':
         return 0x34d399;
+      case 'dyson_spark':
+      case 'builders_echo':
+        return 0xf5b942;
     }
   }
 }

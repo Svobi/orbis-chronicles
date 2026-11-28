@@ -2,6 +2,7 @@ import { ReactNode, useState } from 'react';
 import { Camera, Crosshair, Landmark, Search } from 'lucide-react';
 import { ARTIFACT_BY_ID } from '../sim/artifacts';
 import { EPOCH_NAMES } from '../sim/data/catalog';
+import { MEGAPROJECT_BY_ID, TRANSCENDENCE_PATH_META } from '../sim/megaprojects';
 import { WONDER_BY_ID } from '../sim/mythsAndWonders';
 import { HistorySnapshot, SelectionTarget, ShipPayloadKind, WorldState } from '../sim/types';
 import { Vec3 } from '../sim/vec3';
@@ -557,6 +558,54 @@ function CosmosTab({
 
   return (
     <div className="space-y-6">
+      {world.transcendence && (
+        <section className="obs-card space-y-1.5 rounded-xl border-[#f5b942]/60 bg-[#f5b942]/8 p-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-display text-sm font-semibold text-[#f5b942]">
+              {TRANSCENDENCE_PATH_META[world.transcendence.path].icon} Transzendenz: {world.transcendence.title}
+            </span>
+            <span className="font-display rounded-md border border-[#34d399]/50 bg-[#34d399]/15 px-2 py-0.5 text-xs font-semibold tabular-nums text-[#34d399]">
+              Epoche 10 · J. {world.transcendence.year}
+            </span>
+          </div>
+          <p className="text-xs leading-relaxed text-[#eef4fa]">
+            <strong className="font-semibold">{world.transcendence.civName}</strong> — {world.transcendence.summary}
+          </p>
+        </section>
+      )}
+
+      <Section title="🌌 Galaktische Megaprojekte" count={world.megaprojects.length}>
+        {world.megaprojects.map((m) => {
+          const def = MEGAPROJECT_BY_ID.get(m.id);
+          const done = m.completedYear !== null;
+          const names = m.contributorCivIds.map((id) => civName(id)).join(', ');
+          return (
+            <div key={m.id} className={rowClass}>
+              <span className="text-xl">{def?.icon ?? '🌌'}</span>
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-display truncate text-sm font-semibold text-[#eef4fa]">
+                    {def?.label ?? m.id}
+                  </span>
+                  <span
+                    className={`font-display shrink-0 font-semibold tabular-nums ${
+                      done ? 'text-[#34d399]' : 'text-[#67d4f1]'
+                    }`}
+                  >
+                    {done ? `✓ Jahr ${m.completedYear}` : `${Math.round(m.progress)} %`}
+                  </span>
+                </div>
+                <ProgressBar pct={m.progress} colorHex={done ? '#34d399' : '#67d4f1'} />
+                <div className="text-xs text-[#93a4b8]">
+                  {def?.bonusDesc}
+                  {names ? ` · Mitwirkende: ${names}` : ''}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </Section>
+
       <Section title="🛸 Abgestürzte Raumschiffe" count={world.crashedShips.length}>
         {world.crashedShips.map((ship) => (
           <div key={ship.id} className={rowClass}>

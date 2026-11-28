@@ -3,6 +3,7 @@ import { getArtifactBonusesForCiv } from './artifacts';
 import { SpaceHooks, foundColony, getBuildMetal, getTitaniumReserve, pushSpaceMemory } from './colonies';
 import { GOOD_BY_ID, MASTERY_BY_ID, addGood, getGood, getMasteryEfficiency, hasAlienTech } from './data/economyCatalog';
 import { getJumpDistanceLy } from './galaxy';
+import { isMegaprojectCompleted } from './megaprojects';
 import { advanceMastery, syncLegacyStockpile } from './production';
 import { SeededRng } from './rng';
 import {
@@ -38,11 +39,14 @@ export function getYearFraction(state: WorldState): number {
 export const MOON_ROUTE_YEARS = 0.3;
 /** The Helium-3 fusion drive cuts every flight by ~60 %. */
 export const FUSION_TRAVEL_FACTOR = 0.4;
+/** Phase 6D: Completed Jump Gate Network cuts all travel times by 75 %. */
+export const GATE_TRAVEL_FACTOR = 0.25;
 
 export const DRIVE_META: Record<PropulsionTier, { label: string; icon: string }> = {
   chemical: { label: 'Chemisch', icon: '🚀' },
   fusion: { label: 'Fusion', icon: '⚛️' },
   warp: { label: 'Sprung', icon: '🌌' },
+  gate: { label: 'Sprungtor', icon: '🌀' },
 };
 
 /**
@@ -91,15 +95,22 @@ export function computeTravelYears(
 ): number {
   const eff = getMasteryEfficiency(civ.mastery.astro_craft ?? 0);
   const base = Math.min(routeYears * (4 / 3), Math.max(routeYears * (2 / 3), routeYears / Math.max(0.75, eff)));
-  const driven = drive === 'fusion' ? base * FUSION_TRAVEL_FACTOR : base;
-  return Number(Math.max(0.1, driven / Math.max(1, spaceSpeedMult)).toFixed(3));
+  const driven =
+    drive === 'gate'
+      ? base * GATE_TRAVEL_FACTOR
+      : drive === 'fusion'
+        ? base * FUSION_TRAVEL_FACTOR
+        : base;
+  const minFloor = drive === 'gate' ? 0.04 : 0.1;
+  return Number(Math.max(minFloor, driven / Math.max(1, spaceSpeedMult)).toFixed(3));
 }
 
 /**
  * 18 % launch failure at 0 % Raumfahrt, fading to 9 % near 24 %, zero from 25 % (Hitzeschutz halves it).
- * Chemical deep-space flights add 6 % risk; the fusion drive cuts all risk to a quarter.
+ * Chemical deep-space flights add 6 % risk; the fusion drive cuts all risk to a quarter; warp/gate = 0 %.
  */
 export function getLaunchFailureChance(civ: Civilization, drive: PropulsionTier = 'chemical', interplanetary = false): number {
+  if (drive === 'warp' || drive === 'gate') return 0;
   const skill = civ.mastery.astro_craft ?? 0;
   const heatShield = civ.mastery.ceramic_craft >= 85 ? 0.5 : 1;
   let chance = skill >= 25 ? 0 : 0.18 * (1 - (skill / 25) * 0.5) * heatShield;
@@ -161,7 +172,7 @@ function packCargo(settlement: Settlement, kind: ShipMissionKind, colony: Offwor
   return cargo;
 }
 
-/** Travel time between two bodies: in-system by rocket/fusion, across star systems by warp jump. */
+/** Travel time between two bodies: in-system by rocket/fusion, across star systems by warp jump, or 75 % faster via Jump Gate Network. */
 function travelYearsBetween(
   state: WorldState,
   civ: Civilization,
@@ -169,9 +180,15 @@ function travelYearsBetween(
   toBodyId: CelestialBodyId,
   drive: PropulsionTier,
 ): { years: number; drive: PropulsionTier } {
+  const gateOpen = isMegaprojectCompleted(state, 'jump_gate_network');
   const ly = getJumpDistanceLy(state, fromBodyId, toBodyId);
-  if (ly > 0) return { years: computeWarpYears(civ, ly), drive: 'warp' };
-  const inSystem: PropulsionTier = drive === 'warp' ? 'fusion' : drive;
+  if (ly > 0) {
+    const warpYears = computeWarpYears(civ, ly);
+    return gateOpen
+      ? { years: Math.max(0.05, Number((warpYears * GATE_TRAVEL_FACTOR).toFixed(3))), drive: 'gate' }
+      : { years: warpYears, drive: 'warp' };
+  }
+  const inSystem: PropulsionTier = gateOpen ? 'gate' : drive === 'warp' ? 'fusion' : drive;
   return {
     years: computeTravelYears(
       civ,
@@ -218,21 +235,29 @@ export function launchMission(
   if (!canAffordLaunch(from, kind)) return null;
   const targetBodyId = targetColony?.bodyId ?? toBodyId;
   // Phase 6C: other star systems are only reachable by warp jump
+  const gateOpen = isMegaprojectCompleted(state, 'jump_gate_network');
   const jumpLy = getJumpDistanceLy(state, 'home', targetBodyId);
-  if (jumpLy > 0 && !canUseWarpDrive(civ, from)) return null;
+  if (jumpLy > 0 && !gateOpen && !canUseWarpDrive(civ, from)) return null;
   const alien = jumpLy > 0 ? getAlienAtBody(state, targetBodyId, targetAlienId) : null;
   if (alien && kind === 'freighter' && !alien.wants.some((id) => Math.floor(getGood(from.goods, id) * 0.5) >= 1)) return null;
-  const drive: PropulsionTier = jumpLy > 0 ? 'warp' : canUseFusionDrive(civ, from) ? 'fusion' : 'chemical';
+  const baseDrive: PropulsionTier = jumpLy > 0 ? 'warp' : canUseFusionDrive(civ, from) ? 'fusion' : 'chemical';
+  const drive: PropulsionTier = gateOpen ? 'gate' : baseDrive;
   payLaunch(from, kind);
-  if (drive === 'fusion') addGood(from.goods, 'fusion_cell', -1);
+  if (baseDrive === 'fusion' && !gateOpen) addGood(from.goods, 'fusion_cell', -1);
   const cargo = alien ? packTradeCargo(from, alien) : packCargo(from, kind, targetColony);
   syncLegacyStockpile(from);
 
   const now = getYearFraction(state);
   const flights = state.missions.filter((m) => m.civId === civ.id).length;
   const routeYears = jumpLy > 0 ? computeWarpYears(civ, jumpLy) : getRouteBaseYears(state, 'home', targetBodyId);
-  // Warp jumps (Xeno-Technologie >= 55 %) never misfire
-  const failChance = drive === 'warp' ? 0 : getLaunchFailureChance(civ, drive, routeYears > MOON_ROUTE_YEARS);
+  const travelDuration =
+    jumpLy > 0
+      ? gateOpen
+        ? Math.max(0.05, Number((routeYears * GATE_TRAVEL_FACTOR).toFixed(3)))
+        : routeYears
+      : computeTravelYears(civ, getArtifactBonusesForCiv(state, civ).spaceProgressMult, drive, routeYears);
+  // Warp jumps & Jump Gates never misfire
+  const failChance = drive === 'warp' || drive === 'gate' ? 0 : getLaunchFailureChance(civ, drive, routeYears > MOON_ROUTE_YEARS);
   const skillBefore = Math.round(civ.mastery.astro_craft);
   const meta = MISSION_KIND_META[kind];
   const mission: ShipMission = {
@@ -246,12 +271,7 @@ export function launchMission(
     fromSettlementId: from.id,
     targetColonyId: targetColony?.id ?? null,
     launchYear: Number(now.toFixed(3)),
-    arrivalYear: Number(
-      (
-        now +
-        (drive === 'warp' ? routeYears : computeTravelYears(civ, getArtifactBonusesForCiv(state, civ).spaceProgressMult, drive, routeYears))
-      ).toFixed(3),
-    ),
+    arrivalYear: Number((now + travelDuration).toFixed(3)),
     cargo,
     crew: meta.crew,
     drive,
@@ -503,6 +523,9 @@ function launchInterstellarReturn(
   hooks: SpaceHooks,
 ): ShipMission {
   const now = getYearFraction(state);
+  const gateOpen = isMegaprojectCompleted(state, 'jump_gate_network');
+  const warpYears = computeWarpYears(civ, getJumpDistanceLy(state, outbound.toBodyId, 'home'));
+  const travel = gateOpen ? Math.max(0.05, Number((warpYears * GATE_TRAVEL_FACTOR).toFixed(3))) : warpYears;
   const mission: ShipMission = {
     id: hooks.nextId(),
     civId: civ.id,
@@ -514,10 +537,10 @@ function launchInterstellarReturn(
     fromSettlementId: outbound.fromSettlementId,
     targetColonyId: null,
     launchYear: Number(now.toFixed(3)),
-    arrivalYear: Number((now + computeWarpYears(civ, getJumpDistanceLy(state, outbound.toBodyId, 'home'))).toFixed(3)),
+    arrivalYear: Number((now + travel).toFixed(3)),
     cargo,
     crew: 0,
-    drive: 'warp',
+    drive: gateOpen ? 'gate' : 'warp',
     note: '',
     targetAlienId: outbound.targetAlienId ?? null,
   };

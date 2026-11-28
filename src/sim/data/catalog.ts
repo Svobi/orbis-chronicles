@@ -439,6 +439,31 @@ export const WORLD_ACTIONS: WorldActionMeta[] = [
     cost: 26,
     icon: '📡',
   },
+  // Phase 6D: Megastructures & Transcendence cards
+  {
+    id: 'dyson_spark',
+    category: 'terraform',
+    label: 'Dyson-Funke',
+    shortDesc: '+30 % Fortschritt für ein aktives Megaprojekt (oder startet Dyson-Schwarm)',
+    cost: 30,
+    icon: '🌌',
+  },
+  {
+    id: 'star_seed',
+    category: 'terraform',
+    label: 'Sternensaat',
+    shortDesc: 'Hebt das Terraforming des betrachteten Exoplaneten um +35 % an',
+    cost: 28,
+    icon: '🌱',
+  },
+  {
+    id: 'builders_echo',
+    category: 'civ',
+    label: 'Echo der Erbauer',
+    shortDesc: '+12 % auf alle 4 Raumfahrt-Meisterschaften & +15 Zufriedenheit überall',
+    cost: 34,
+    icon: '✴️',
+  },
 ];
 
 export const ACTION_BY_ID = new Map<WorldActionId, WorldActionMeta>(

@@ -1,8 +1,11 @@
-import { Compass, Rocket } from 'lucide-react';
+import { useState } from 'react';
+import { Compass, Rocket, Sparkles } from 'lucide-react';
 import { OBSERVATORY_SCAN_ORDER } from '../sim/celestial';
 import { COLONY_BUILDING_META, COLONY_TIER_META } from '../sim/colonies';
 import { GOOD_BY_ID } from '../sim/data/economyCatalog';
+import { MEGAPROJECT_CATALOG, TRANSCENDENCE_PATH_META, isMegaprojectCompleted } from '../sim/megaprojects';
 import { DRIVE_META, MISSION_KIND_META, getMissionProgress, getYearFraction } from '../sim/missions';
+import { isTerraformableExoplanet } from '../sim/terraform';
 import { XENO_FRAGMENT_META } from '../sim/xeno';
 import { GoodId, GoodsStock, OffworldColony, ShipMission, WorldState } from '../sim/types';
 import { ObservatoryDrawer } from './ObservatoryDrawer';
@@ -67,7 +70,13 @@ function MissionRow({ world, mission }: { world: WorldState; mission: ShipMissio
             <span>·</span>
             <span>{meta.label}</span>
             <span>·</span>
-            <span className={mission.drive === 'fusion' || mission.drive === 'warp' ? 'font-medium text-[#67d4f1]' : 'text-[#f5b942]'}>
+            <span
+              className={
+                mission.drive === 'fusion' || mission.drive === 'warp' || mission.drive === 'gate'
+                  ? 'font-medium text-[#67d4f1]'
+                  : 'text-[#f5b942]'
+              }
+            >
               {DRIVE_META[mission.drive ?? 'chemical'].icon} {DRIVE_META[mission.drive ?? 'chemical'].label}
             </span>
             <span>·</span>
@@ -120,6 +129,7 @@ function MissionRow({ world, mission }: { world: WorldState; mission: ShipMissio
 }
 
 export function MissionDrawer({ world, onClose, onFlyToColony }: MissionDrawerProps) {
+  const [tab, setTab] = useState<'colonies' | 'megaprojects'>('colonies');
   const active = world.missions.filter((m) => m.status === 'en_route');
   const recent = world.missions.filter((m) => m.status !== 'en_route').slice(-10).reverse();
   const failures = world.missions.filter((m) => m.status === 'failed').length;
@@ -127,6 +137,9 @@ export function MissionDrawer({ world, onClose, onFlyToColony }: MissionDrawerPr
     (b) => b !== undefined,
   );
   const nextScan = scanTargets.find((b) => !b.discovered);
+  const completedMegaCount = world.megaprojects.filter((m) => m.completedYear !== null).length;
+  const terraformTargets = world.celestialBodies.filter((b) => b.discovered && isTerraformableExoplanet(b));
+  const mirrorReady = isMegaprojectCompleted(world, 'terraform_mirror');
 
   const headerExtra = (
     <span
@@ -143,13 +156,223 @@ export function MissionDrawer({ world, onClose, onFlyToColony }: MissionDrawerPr
   return (
     <ObservatoryDrawer
       title="Raumfahrt & Kolonien"
-      subtitle={`${active.length} im Flug · ${world.colonies.length} Kolonien · ${failures} Fehlstarts`}
+      subtitle={`${active.length} im Flug · ${world.colonies.length} Kolonien · ${completedMegaCount}/4 Megaprojekte`}
       icon={<Rocket className="h-5 w-5 text-[#67d4f1]" />}
       headerExtra={headerExtra}
       maxWidthClass="max-w-4xl"
       onClose={onClose}
     >
-      <div className="space-y-6">
+      <div className="space-y-5">
+        {/* Transcendence Celebration Banner */}
+        {world.transcendence && (
+          <div className="obs-card flex items-start gap-3 rounded-xl border-[#f5b942]/60 bg-gradient-to-r from-[#f5b942]/12 via-[#1a2330] to-[#67d4f1]/12 p-4">
+            <span className="text-2xl leading-none">
+              {TRANSCENDENCE_PATH_META[world.transcendence.path].icon}
+            </span>
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-display flex items-center gap-1.5 text-sm font-semibold text-[#f5b942]">
+                  <Sparkles className="h-4 w-4" />
+                  <span>Transzendenz erreicht · {world.transcendence.title}</span>
+                </span>
+                <span className="font-display rounded-md border border-[#34d399]/50 bg-[#34d399]/15 px-2 py-0.5 text-xs font-semibold tabular-nums text-[#34d399]">
+                  Epoche 10 · Jahr {world.transcendence.year}
+                </span>
+              </div>
+              <p className="text-xs leading-relaxed text-[#eef4fa]">
+                <strong className="font-semibold">{world.transcendence.civName}</strong>: {world.transcendence.summary}
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Section Tabs */}
+        <nav aria-label="Raumfahrt-Bereiche" className="flex gap-2 border-b border-[#2a384a] pb-2">
+          <button
+            type="button"
+            onClick={() => setTab('colonies')}
+            className={`font-display rounded-lg border px-3.5 py-2 text-xs font-semibold transition cursor-pointer ${
+              tab === 'colonies'
+                ? 'border-[#67d4f1]/70 bg-[#67d4f1]/15 text-[#eef4fa]'
+                : 'border-transparent text-[#93a4b8] hover:border-[#2a384a] hover:bg-[#1a2330]/70 hover:text-[#eef4fa]'
+            }`}
+          >
+            🚀 Kolonien & Missionen ({failures} Fehlstarts)
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('megaprojects')}
+            className={`font-display rounded-lg border px-3.5 py-2 text-xs font-semibold transition cursor-pointer ${
+              tab === 'megaprojects'
+                ? 'border-[#67d4f1]/70 bg-[#67d4f1]/15 text-[#eef4fa]'
+                : 'border-transparent text-[#93a4b8] hover:border-[#2a384a] hover:bg-[#1a2330]/70 hover:text-[#eef4fa]'
+            }`}
+          >
+            🌌 Megaprojekte & Terraforming ({completedMegaCount}/4)
+          </button>
+        </nav>
+
+        {tab === 'megaprojects' ? (
+          <div className="space-y-6">
+            {/* 4 Galactic Megaprojects */}
+            <section className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-display text-sm font-semibold text-[#eef4fa]">
+                  🌌 Galaktische Megaprojekte (ab Epoche 9)
+                </h3>
+                <span className="font-display text-xs tabular-nums text-[#93a4b8]">
+                  {completedMegaCount} / {MEGAPROJECT_CATALOG.length} vollendet
+                </span>
+              </div>
+              <ul className="grid gap-3 sm:grid-cols-2">
+                {MEGAPROJECT_CATALOG.map((def) => {
+                  const stateProj = world.megaprojects.find((m) => m.id === def.id);
+                  const pct = stateProj?.progress ?? 0;
+                  const done = stateProj?.completedYear !== null && stateProj?.completedYear !== undefined;
+                  const contributors = (stateProj?.contributorCivIds ?? [])
+                    .map((id) => world.civilizations.find((c) => c.id === id))
+                    .filter((c) => c !== undefined);
+
+                  return (
+                    <li key={def.id} className="obs-card flex flex-col justify-between gap-3 rounded-xl p-4">
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-display flex items-center gap-1.5 text-sm font-semibold text-[#eef4fa]">
+                              <span>{def.icon}</span>
+                              <span className="truncate">{def.label}</span>
+                            </div>
+                            <p className="mt-0.5 text-xs leading-snug text-[#93a4b8]">{def.shortDesc}</p>
+                          </div>
+                          <span
+                            className={`font-display shrink-0 rounded-md border px-2 py-0.5 text-xs font-semibold tabular-nums ${
+                              done
+                                ? 'border-[#34d399]/50 bg-[#34d399]/15 text-[#34d399]'
+                                : pct > 0
+                                  ? 'border-[#67d4f1]/50 bg-[#67d4f1]/15 text-[#67d4f1]'
+                                  : 'border-[#2a384a] bg-[#121821] text-[#93a4b8]'
+                            }`}
+                          >
+                            {done ? `✓ J. ${stateProj.completedYear}` : pct > 0 ? `${Math.round(pct)} %` : 'Ep. 9+'}
+                          </span>
+                        </div>
+
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-[#121821]">
+                          <div
+                            className={`h-full rounded-full transition-all ${
+                              done ? 'bg-[#34d399]' : 'bg-gradient-to-r from-[#f5b942] to-[#67d4f1]'
+                            }`}
+                            style={{ width: `${Math.round(pct)}%` }}
+                          />
+                        </div>
+
+                        <div className="flex flex-wrap gap-1.5 text-xs">
+                          {Object.entries(def.inputs).map(([gId, amt]) => {
+                            const gMeta = GOOD_BY_ID.get(gId as GoodId);
+                            return (
+                              <span
+                                key={gId}
+                                title={gMeta?.label ?? gId}
+                                className="font-display rounded-md border border-[#2a384a] bg-[#121821] px-2 py-0.5 tabular-nums text-[#eef4fa]"
+                              >
+                                {gMeta?.icon ?? '📦'} {amt} {gMeta?.label ?? gId}
+                              </span>
+                            );
+                          })}
+                        </div>
+
+                        <p className="text-xs font-medium text-[#67d4f1]">{def.bonusDesc}</p>
+                      </div>
+
+                      {contributors.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 border-t border-[#2a384a]/70 pt-2 text-xs">
+                          <span className="text-[#93a4b8]">Mitwirkende:</span>
+                          {contributors.map((c) => (
+                            <span
+                              key={c.id}
+                              className="rounded-md border border-[#2a384a] bg-[#121821] px-2 py-0.5 font-medium"
+                              style={{ color: c.color }}
+                            >
+                              {c.name}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+
+            {/* Planetary Terraforming */}
+            <section className="space-y-3 border-t border-[#2a384a] pt-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-display text-sm font-semibold text-[#eef4fa]">
+                  🌍 Planeten-Terraforming
+                </h3>
+                {mirrorReady && (
+                  <span className="font-display rounded-md border border-[#34d399]/45 bg-[#34d399]/12 px-2 py-0.5 text-xs font-semibold text-[#34d399]">
+                    🌱 Terraform-Spiegel aktiv (2× Tempo)
+                  </span>
+                )}
+              </div>
+              {terraformTargets.length === 0 ? (
+                <p className="rounded-xl border border-dashed border-[#2a384a] bg-[#121821]/60 p-4 text-xs leading-relaxed text-[#93a4b8]">
+                  Noch kein Exoplanet entdeckt. Sobald Ares-IV, Pyros, Kryos-II oder Xeno-Vael entdeckt sind und Kolonien mit Terraform-Station oder Terraform-Saat arbeiten, erblühen dort Ozeane und Wälder.
+                </p>
+              ) : (
+                <ul className="grid gap-3 sm:grid-cols-2">
+                  {terraformTargets.map((b) => {
+                    const tp = Math.round(b.terraformProgress ?? 0);
+                    const living = b.terraformed || tp >= 100;
+                    const colonyCount = world.colonies.filter((c) => c.bodyId === b.id).length;
+                    return (
+                      <li key={b.id} className="obs-card space-y-2 rounded-xl p-3.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-display text-sm font-semibold text-[#eef4fa]">
+                            {b.icon} {b.name}
+                          </span>
+                          <span
+                            className={`font-display rounded-md border px-2 py-0.5 text-xs font-semibold tabular-nums ${
+                              living
+                                ? 'border-[#34d399]/50 bg-[#34d399]/15 text-[#34d399]'
+                                : tp > 0
+                                  ? 'border-[#67d4f1]/50 bg-[#67d4f1]/15 text-[#67d4f1]'
+                                  : 'border-[#2a384a] bg-[#121821] text-[#93a4b8]'
+                            }`}
+                          >
+                            {living ? 'Lebende Welt!' : `${tp} %`}
+                          </span>
+                        </div>
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-[#121821]">
+                          <div
+                            className={`h-full rounded-full transition-all ${
+                              living ? 'bg-[#34d399]' : 'bg-gradient-to-r from-[#f5b942] via-[#67d4f1] to-[#34d399]'
+                            }`}
+                            style={{ width: `${tp}%` }}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between text-xs text-[#93a4b8]">
+                          <span>
+                            {living
+                              ? 'Ozeane, Atmosphäre & grüne Biosphäre etabliert'
+                              : colonyCount > 0
+                                ? `${colonyCount} Kolonie(n) vor Ort`
+                                : 'Keine Kolonie vor Ort'}
+                          </span>
+                          <span className="font-display tabular-nums">
+                            {b.hasOcean ? '🌊' : ''} {b.hasAtmosphere ? '💨' : ''} {b.hasClouds ? '☁️' : ''}
+                          </span>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
+          </div>
+        ) : (
+          <div className="space-y-6">
         {/* Lunar & Offworld Colonies */}
         <section className="space-y-3">
           <h3 className="font-display text-sm font-semibold text-[#eef4fa]">
@@ -352,6 +575,8 @@ export function MissionDrawer({ world, onClose, onFlyToColony }: MissionDrawerPr
               ))}
             </ul>
           </section>
+        )}
+          </div>
         )}
       </div>
     </ObservatoryDrawer>

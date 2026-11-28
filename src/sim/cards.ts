@@ -765,6 +765,50 @@ export const FATE_CARD_POOL: FateCardDef[] = [
     cost: 26,
     targetScope: 'any',
   },
+
+  // ================= Phase 6D: Megastructures & Transcendence cards (Epoch 9–10) =================
+  {
+    id: 'card_dyson_spark',
+    epoch: 9,
+    actionId: 'dyson_spark',
+    category: 'terraform',
+    usageMode: 'instant',
+    label: 'Dyson-Funke',
+    icon: '🌌',
+    desc: '+30 % Fortschritt für ein aktives Megaprojekt (oder startet Dyson-Schwarm).',
+    detailDesc:
+      'MEGAPROJEKT-KARTE (überall spielbar): Entfacht eine gewaltige Energie-Welle am Stern — ein laufendes Megaprojekt springt um +30 %, oder der Dyson-Schwarm beginnt sofort bei 30 %.',
+    cost: 30,
+    targetScope: 'any',
+  },
+  {
+    id: 'card_star_seed',
+    epoch: 9,
+    actionId: 'star_seed',
+    category: 'terraform',
+    usageMode: 'place_on_globe',
+    label: 'Sternensaat',
+    icon: '🌱',
+    desc: 'Hebt das Terraforming einer Außenwelt sofort um +35 % und begrünt Biome.',
+    detailDesc:
+      'TERRAFORM-KARTE (auf Exoplaneten spielbar): Säe genetisch veredelte Sternen-Algen und Wälder auf dem betrachteten Exoplaneten — +35 % Terraforming-Fortschritt und lebendige Biome!',
+    cost: 28,
+    targetScope: 'offworld',
+  },
+  {
+    id: 'card_builders_echo',
+    epoch: 10,
+    actionId: 'builders_echo',
+    category: 'civ',
+    usageMode: 'instant',
+    label: 'Echo der Erbauer',
+    icon: '✴️',
+    desc: '+12 % in allen 4 Raumfahrt-Meisterschaften & +15 Zufriedenheit für alle Völker.',
+    detailDesc:
+      'TRANSZENDENZ-KARTE (überall spielbar): Ein Lichtecho früherer Sterne schenkt allen Zivilisationen +12 % in Raumfahrt, Kolonisation, Xeno-Tech & Terraforming sowie +15 Zufriedenheit.',
+    cost: 34,
+    targetScope: 'any',
+  },
 ];
 
 export const FIRST_CIV_CARD: FateCardDef = {
