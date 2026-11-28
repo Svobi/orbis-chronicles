@@ -291,11 +291,11 @@ export function ActionToolbar({
                   setHoveredHandUid(null);
                   onRecycleCard(previewCard.uid);
                 }}
-                title="Karte auflösen: gibt einen Handplatz frei und schenkt dir Weltpunkte"
+                title="Karte auflösen (oder Shift + Klick auf die Karte): gibt einen Handplatz frei und schenkt dir Weltpunkte"
                 className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#f5b942]/40 bg-[#f5b942]/10 px-3 py-1.5 text-xs font-semibold text-[#f5b942] transition hover:border-[#f5b942]/70 hover:bg-[#f5b942]/20 cursor-pointer"
               >
                 <Flame className="h-3.5 w-3.5" />
-                <span>In +{RECYCLE_CARD_POINTS} ⚡ auflösen</span>
+                <span>In +{RECYCLE_CARD_POINTS} ⚡ auflösen (Shift+Klick)</span>
               </button>
             )}
           </div>
@@ -487,14 +487,28 @@ export function ActionToolbar({
                 onMouseLeave={() =>
                   setHoveredHandUid((curr) => (curr === item.uid ? null : curr))
                 }
-                onClick={() => {
+                onClick={(e) => {
+                  if (e.shiftKey && def.id !== FIRST_CIV_CARD.id) {
+                    setHoveredHandUid(null);
+                    onRecycleCard(item.uid);
+                    return;
+                  }
                   if (isSelected && def.usageMode === 'instant') {
                     setHoveredHandUid(null);
                     onTriggerInstantCard(item.uid);
                   } else {
-                    onSelectCard(isSelected ? null : item.uid);
+                    const nextUid = isSelected ? null : item.uid;
+                    onSelectCard(nextUid);
+                    if (nextUid !== null && item.offeredByCivId !== undefined && onFlyToCiv) {
+                      onFlyToCiv(item.offeredByCivId);
+                    }
                   }
                 }}
+                title={
+                  def.id === FIRST_CIV_CARD.id
+                    ? `${def.label} — zum Platzieren anklicken`
+                    : `${def.label}${item.offeredByCivName ? ` (von ${item.offeredByCivName} — Klick fliegt zur Stadt)` : ''} · Shift+Klick = sofort +${RECYCLE_CARD_POINTS} ⚡`
+                }
                 style={{
                   boxShadow: isSelected
                     ? isBlessed

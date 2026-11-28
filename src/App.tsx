@@ -737,6 +737,7 @@ export function App() {
     (civId: number) => {
       const engine = engineRef.current;
       if (!engine) return;
+      setViewMode('surface');
       if (engine.state.activeBodyId !== 'home' && engine.setActiveBody('home').ok) {
         sceneRef.current?.switchBody();
       }
@@ -746,7 +747,7 @@ export function App() {
         return;
       }
       setFollowCitizenId(null);
-      sceneRef.current?.flyTo(engine.state.tiles[cap.tileId].center, 16.5);
+      sceneRef.current?.flyTo(engine.state.tiles[cap.tileId].center, getPlanetRadius(engine.state.planetSize) + 6.5);
       bumpUi();
     },
     [bumpUi, showToast],
