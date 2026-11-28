@@ -53,6 +53,8 @@ const X_AXIS = new THREE.Vector3(1, 0, 0);
 
 // Generous instanced capacities for silky 60 FPS Mini-Diorama rendering
 const MAX_CITIZENS = 650;
+/** Overall size of citizen figures incl. their gear, halo, crown & companions (0.6 = 40 % smaller) */
+const CITIZEN_FIGURE_SCALE = 0.6;
 const MAX_DONKEYS = 350;
 const MAX_HALOS = 240;
 const MAX_HERO_CROWNS = 64;
@@ -4059,7 +4061,7 @@ export class DioramaRenderer {
       this.tmpQuatB.setFromAxisAngle(X_AXIS, motion.leanPitch);
       this.tmpQuatA.multiply(this.tmpQuatB);
 
-      const baseScale = c.pokeFlash > 0 ? 1.18 : c.isHero ? 1.12 : 1.0;
+      const baseScale = (c.pokeFlash > 0 ? 1.18 : c.isHero ? 1.12 : 1.0) * CITIZEN_FIGURE_SCALE;
       this.tmpVecD.set(n.x * r, n.y * r, n.z * r);
 
       this.dummy.position.copy(this.tmpVecD);
@@ -4261,7 +4263,7 @@ export class DioramaRenderer {
         const haloPulse = haloBase + Math.sin(elapsedTime * 5 + c.id) * 0.1;
         this.dummy.position.set(n.x * haloR, n.y * haloR, n.z * haloR);
         this.dummy.quaternion.copy(this.tmpQuatA);
-        this.dummy.scale.setScalar(haloPulse);
+        this.dummy.scale.setScalar(haloPulse * CITIZEN_FIGURE_SCALE);
         this.dummy.updateMatrix();
         this.citizenHaloMesh.setMatrixAt(haloIdx, this.dummy.matrix);
         haloIdx++;
@@ -4275,7 +4277,7 @@ export class DioramaRenderer {
         this.tmpQuatB.setFromAxisAngle(UP_Y, elapsedTime * 2.4 + c.id);
         this.dummy.quaternion.copy(this.tmpQuatA).multiply(this.tmpQuatB);
         const crownPulse = 1.05 + Math.sin(elapsedTime * 5.2 + c.id) * 0.12;
-        this.dummy.scale.setScalar(crownPulse);
+        this.dummy.scale.setScalar(crownPulse * CITIZEN_FIGURE_SCALE);
         this.dummy.updateMatrix();
         this.heroCrownMesh.setMatrixAt(heroCrownIdx, this.dummy.matrix);
         heroCrownIdx++;
@@ -4290,12 +4292,12 @@ export class DioramaRenderer {
         const dr = baseRadius + donkeyBounce;
 
         // Place donkey slightly to the citizen's right & rear in local space
-        this.tmpVecC.set(0.092, 0, -0.048).applyQuaternion(this.tmpQuatC);
+        this.tmpVecC.set(0.092, 0, -0.048).multiplyScalar(CITIZEN_FIGURE_SCALE).applyQuaternion(this.tmpQuatC);
         this.tmpVecB.set(n.x * dr, n.y * dr, n.z * dr).add(this.tmpVecC).normalize().multiplyScalar(dr);
 
         this.dummy.position.copy(this.tmpVecB);
         this.dummy.quaternion.copy(this.tmpQuatC);
-        this.dummy.scale.set(1, 1, 1);
+        this.dummy.scale.setScalar(CITIZEN_FIGURE_SCALE);
         this.dummy.updateMatrix();
         this.donkeyMesh.setMatrixAt(donkeyIdx, this.dummy.matrix);
         donkeyIdx++;
@@ -4309,12 +4311,12 @@ export class DioramaRenderer {
         const cr = baseRadius + cartBounce;
 
         // Trail wooden handcart neatly behind the citizen (-Z)
-        this.tmpVecC.set(0, 0, -0.105).applyQuaternion(this.tmpQuatC);
+        this.tmpVecC.set(0, 0, -0.105).multiplyScalar(CITIZEN_FIGURE_SCALE).applyQuaternion(this.tmpQuatC);
         this.tmpVecB.set(n.x * cr, n.y * cr, n.z * cr).add(this.tmpVecC).normalize().multiplyScalar(cr);
 
         this.dummy.position.copy(this.tmpVecB);
         this.dummy.quaternion.copy(this.tmpQuatC);
-        this.dummy.scale.set(1, 1, 1);
+        this.dummy.scale.setScalar(CITIZEN_FIGURE_SCALE);
         this.dummy.updateMatrix();
         this.handcartMesh.setMatrixAt(handcartIdx, this.dummy.matrix);
         handcartIdx++;
